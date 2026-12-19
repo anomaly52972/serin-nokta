@@ -16,7 +16,7 @@ window.SerinMotor = (() => {
   }
   const load = (path) =>
     once(`data/${path}.json`, async () => {
-      const r = await fetch(`data/${path}.json?v=d687bc47`);
+      const r = await fetch(`data/${path}.json?v=df21f5dc`);
       if (!r.ok) throw new Error("veri dosyası alınamadı");
       return r.json();
     });
@@ -98,8 +98,8 @@ window.SerinMotor = (() => {
           const geometry = unpack(g);
           return { id, district_id, name, lat, lon, coast_km, coast_dir, elev_m, impervious, geometry, box: boundsOf(geometry, lat, lon) };
         }),
-        spots: raw.spots.map(([id, name, category, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, osm]) => ({
-          id, name, category, city, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, source: osm ? "OSM" : "seed",
+        spots: raw.spots.map(([id, name, category, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, osm, phone = "", hours_src = ""]) => ({
+          id, name, category, city, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, phone, hours_src, source: osm ? "OSM" : "seed",
         })),
       };
     });
@@ -450,9 +450,10 @@ window.SerinMotor = (() => {
   const NOT_A_REFUGE = /hal[ıi] ?saha|futbol|basketbol|mezar|otopark|kaykay|skate/i;
 
   // Türkiye saati (UTC+3); cihazın saat diliminden bağımsızdır
-  function turkeyNow() {
-    const t = new Date(Date.now() + 3 * 3600 * 1000);
-    return { weekday: (t.getUTCDay() + 6) % 7, minute: t.getUTCHours() * 60 + t.getUTCMinutes() };
+  const turkeyNow = () => clockAt(Date.now() + 3 * 3600 * 1000);
+  function clockAt(ms) {
+    const t = new Date(ms);
+    return { ms, month: t.getUTCMonth() + 1, weekday: (t.getUTCDay() + 6) % 7, minute: t.getUTCHours() * 60 + t.getUTCMinutes() };
   }
 
   function parseDays(text) {
@@ -472,6 +473,11 @@ window.SerinMotor = (() => {
   function isOpen(hours, now) {
     let text = (hours || "").trim();
     if (!text) return null;
+    if (text.includes(" | ")) {
+      // "kış | yaz": geçiş tarihi belli olmadığından haziran ve eylülde ikisi de açık olmalı
+      const [winter, summer] = text.split(" | ").map((part) => isOpen(part, now));
+      return [7, 8].includes(now.month) ? summer : [6, 9].includes(now.month) ? winter && summer : winter;
+    }
     if (text === "24/7" || text === "24 saat") return true;
     text = text.replace(/\s*-\s*/g, "-").replace(/(\d\d:\d\d|off),\s*(?=[A-Z])/g, "$1;");
     let result = false;
@@ -491,6 +497,20 @@ window.SerinMotor = (() => {
     return result;
   }
 
+  // Şu an açık mı ve durum 24 saat içinde ne zaman değişiyor (çeyrek saat duyarlığıyla)
+  function openStatus(hours, now) {
+    const state = isOpen(hours, now);
+    const quarter = 15 * 60 * 1000;
+    if (state !== null) {
+      const start = Math.floor(now.ms / quarter) * quarter;
+      for (let i = 1; i <= 96; i++) {
+        const ms = start + i * quarter;
+        if (isOpen(hours, clockAt(ms)) !== state) return { open_now: state, changes_at: new Date(ms).toISOString().slice(11, 16) };
+      }
+    }
+    return { open_now: state, changes_at: "" };
+  }
+
   function usuallyOpen(category, now) {
     const usual = USUAL_HOURS[category];
     if (!usual) return true;
@@ -507,18 +527,19 @@ window.SerinMotor = (() => {
       if (NOT_A_REFUGE.test(s.name) || (kind === "cold" && !isIndoor(s))) continue;
       const state = isOpen(s.open_hours, now);
       const usable = state ?? usuallyOpen(s.category, now);
-      // Aşırı sıcakta kapalı ve serin bir bina, en çok 600 m ek yola değer
-      const cost = s.distance_km + (isIndoor(s) ? 0 : 0.6) + (usable ? 0 : 1000);
-      if (!best || cost < best.cost) best = { cost, s, state, usable };
+      // Aşırı sıcakta kapalı ve serin bir bina, en çok 600 m ek yola değer; rezervasyon isteyen yer 1 km uzak sayılır
+      const booking = s.note?.startsWith("Rezervasyon") ? 1 : 0;
+      const cost = s.distance_km + (isIndoor(s) ? 0 : 0.6) + booking + (usable ? 0 : 1000);
+      if (!best || cost < best.cost) best = { cost, s, usable };
     }
     if (!best) return null;
-    const { s, state, usable } = best;
+    const { s, usable } = best;
     const frail = ["0-4", "65-74", "75+"].includes(age) || ["copd", "heart", "mob", "preg"].some((f) => factors.includes(f));
     const car = s.distance_km > (factors.includes("mob") ? 0.4 : kind === "cold" ? 0.8 : 1.2);
     const bearing = (Math.atan2((s.lon - lon) * Math.cos(rad(lat)), s.lat - lat) * 180) / Math.PI;
     return {
       ...s,
-      open_now: state,
+      ...openStatus(s.open_hours, now),
       usable,
       bearing: Math.round((bearing + 360) % 360),
       travel: car ? "car" : "walk",
@@ -756,7 +777,8 @@ window.SerinMotor = (() => {
       findSpots(lat, lon, curT, radius, risk.kind),
       betterNeighborhoods(climate, q, curT, curHi, radius, risk.kind),
     ]);
-    const refuge = risk.level >= 2 ? pickRefuge(allSpots, lat, lon, age, factors, turkeyNow(), risk.kind) : null;
+    const now = turkeyNow();
+    const refuge = risk.level >= 2 ? pickRefuge(allSpots, lat, lon, age, factors, now, risk.kind) : null;
     const spots = allSpots.slice(0, limit);
     if (refuge && spots.every((s) => s.id !== refuge.id)) spots[spots.length - 1] = allSpots.find((s) => s.id === refuge.id);
     const nearest = refuge || spots[0] || (risk.kind === "heat" ? nbs[0] : null); // soğukta mahalle değil, kapalı bir bina gerekir
@@ -775,7 +797,7 @@ window.SerinMotor = (() => {
       risk,
       recommendations: recommendations(risk, factors, curHi, w.pm25, nearest),
       refuge,
-      cooling_spots: spots,
+      cooling_spots: spots.map((s) => ({ ...s, ...openStatus(s.open_hours, now) })),
       better_neighborhoods: nbs.slice(0, limit),
     };
   }
@@ -830,6 +852,6 @@ window.SerinMotor = (() => {
     });
   }
 
-  // isOpen ve useWeather, sonuçları Python sürümüyle karşılaştırmak içindir
-  return { request, isOpen, useWeather: (w) => (weather = w) };
+  // request dışındakiler, sonuçları Python sürümüyle karşılaştırmak içindir
+  return { request, isOpen, openStatus, clockAt, useWeather: (w) => (weather = w) };
 })();

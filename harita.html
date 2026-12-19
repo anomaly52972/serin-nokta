@@ -8,10 +8,10 @@
   <link rel="icon" href="icon.png" />
   <link rel="preconnect" href="https://tile.openstreetmap.org" />
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=d687bc47" />
+  <link rel="stylesheet" href="style.css?v=df21f5dc" />
   <script defer src="vendor/leaflet/leaflet.js"></script>
-  <script defer src="motor.js?v=d687bc47"></script>
-  <script defer src="app.js?v=d687bc47"></script>
+  <script defer src="motor.js?v=df21f5dc"></script>
+  <script defer src="app.js?v=df21f5dc"></script>
 </head>
 <body>
   <header class="topbar">
@@ -94,6 +94,7 @@
           <button id="rtWalk" type="button" aria-pressed="true">Yürüyerek</button>
           <button id="rtCar" type="button" aria-pressed="false">Araçla</button>
         </div>
+        <p class="rt-info" id="rtInfo"></p>
         <p class="rt-summary" id="rtSummary" role="status"></p>
         <p class="rt-warn" id="rtWarn" hidden></p>
         <ol class="rt-steps" id="rtSteps"></ol>
@@ -135,9 +136,20 @@
               <input type="number" id="spBonus" step="0.5" min="0.5" max="12" value="3.0" />
             </label>
           </div>
-          <label class="field"><span>Açık saatler</span>
-            <input type="text" id="spHours" value="08:30-20:00" />
+          <label class="field"><span>Açık olduğu günler</span>
+            <select id="spDays">
+              <option value="">Bilmiyorum</option>
+              <option value="Mo-Su">Her gün</option>
+              <option value="Mo-Fr">Hafta içi</option>
+              <option value="Mo-Sa">Pazar hariç</option>
+              <option value="Tu-Su">Pazartesi hariç</option>
+              <option value="24/7">24 saat açık</option>
+            </select>
           </label>
+          <div class="row2" id="spTimes" hidden>
+            <label class="field"><span>Açılış</span><input type="time" id="spFrom" value="09:00" /></label>
+            <label class="field"><span>Kapanış</span><input type="time" id="spTo" value="17:00" /></label>
+          </div>
           <label class="field"><span>Kısa not</span>
             <input type="text" id="spNote" placeholder="Örn. ücretsiz giriş, çeşme var" />
           </label>
@@ -210,7 +222,7 @@
           <div><dt>Mahalle</dt><dd id="stNb">—</dd></div>
           <div><dt>Mekân</dt><dd id="stSpot">—</dd></div>
         </dl>
-        <p class="hint">Sürüm 2.0</p>
+        <p class="hint">Sürüm 2.1</p>
       </section>
     </aside>
   </main>

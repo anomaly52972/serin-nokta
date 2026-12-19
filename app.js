@@ -69,8 +69,44 @@
   const compass = (names, bearing) => names[Math.round(bearing / 45) % 8];
 
   const DAYS = { Mo: "Pzt", Tu: "Sal", We: "Çar", Th: "Per", Fr: "Cum", Sa: "Cmt", Su: "Paz", PH: "resmî tatil", off: "kapalı" };
-  const hours = (h) =>
-    !h || /(\d\d:\d\d)-\1/.test(h) ? "Saat bilgisi yok" : h === "24/7" ? "24 saat açık" : h.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH|off)\b/g, (d) => DAYS[d]);
+  const clock = (t) => t.replace(":", ".");
+  // OSM biçimindeki saati Türkçe yazar: "Mo-Fr 09:00-17:00" -> "Hafta içi 09.00–17.00"
+  function hours(h) {
+    if (!h || /(\d\d:\d\d)-\1/.test(h)) return "";
+    if (h === "24/7" || h === "24 saat") return "24 saat açık";
+    if (h.includes(" | ")) {
+      const [winter, summer] = h.split(" | ").map(hours);
+      return `Kışın ${winter.toLocaleLowerCase("tr")}, yazın ${summer.toLocaleLowerCase("tr")}`;
+    }
+    return h
+      .split(/;\s*/)
+      .filter(Boolean)
+      .map((rule) =>
+        rule
+          .trim()
+          .replace(/^(?=\d\d:)/, "Mo-Su ")
+          .replace(/^Mo-Su\b/, "Her gün")
+          .replace(/^Mo-Fr\b/, "Hafta içi")
+          .replace(/^Sa-Su\b/, "Hafta sonu")
+          .replace(/^Tu-Su\b/, "Pazartesi hariç")
+          .replace("sunrise-sunset", "gün doğumundan batımına")
+          .replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH|off)\b/g, (d) => DAYS[d])
+          .replace(/(\d\d):(\d\d)/g, "$1.$2")
+          .replace(/-/g, "–")
+      )
+      .join(", ");
+  }
+  // Saati kayıtlı olmayan yerde türün olağan saati yazılır (refuge.py USUAL_HOURS); kesin bilgi değildir
+  const USUAL = { avm: "her gün 10.00–22.00", kutuphane: "hafta içi 09.00–17.00", kamu: "hafta içi 09.00–17.00" };
+  function hoursLine(s) {
+    const known = hours(s.open_hours);
+    if (!known) return USUAL[s.category] ? `Saati kayıtlı değil; genellikle ${USUAL[s.category]}` : "Saati kayıtlı değil, açık alan";
+    if (s.open_now == null || known === "24 saat açık") return esc(known);
+    const next = s.changes_at ? ` · ${s.open_now ? "kapanış" : "açılış"} ${clock(s.changes_at)}` : "";
+    return `<b class="${s.open_now ? "is-open" : "is-closed"}">${s.open_now ? "Açık" : "Kapalı"}${next}</b><br>${esc(known)}`;
+  }
+  const phoneLink = (s) => (s.phone ? `<a href="tel:${esc(s.phone.split("(")[0].replace(/\D/g, ""))}">${esc(s.phone)}</a>` : "");
+  const needsBooking = (s) => /^Rezervasyon/.test(s.note || "");
 
   // Bildirim birkaç saniye kalır, sonra yerini katman ipucuna bırakır
   let hint = "";
@@ -843,7 +879,18 @@
     $("alRoute").hidden = !target;
     if (target) {
       const how = target.travel === "walk" ? `yürüyerek yaklaşık ${target.minutes} dk` : `araçla yaklaşık ${target.minutes} dk. Bu ${word("sıcakta", "soğukta")} yürümeyin`;
-      const open = target.open_now ? "Şu an açık." : !target.usable ? "Şu an kapalı olabilir, gitmeden arayın." : INDOOR.has(target.category) ? "Çalışma saati kayıtlı değil, gitmeden arayın." : "";
+      const call = target.phone ? `gitmeden arayın: ${phoneLink(target)}.` : "gitmeden arayın.";
+      const when = target.changes_at ? ` ${target.open_now ? "Kapanış" : "Açılış"} ${clock(target.changes_at)}.` : "";
+      const open =
+        (target.open_now
+          ? `Şu an açık.${when}`
+          : target.open_now === false
+            ? `Şu an kapalı.${when}`
+            : !INDOOR.has(target.category)
+              ? ""
+              : target.usable
+                ? `Çalışma saati kayıtlı değil, ${call}`
+                : `Şu an kapalı olabilir, ${call}`) + (needsBooking(target) ? ` Rezervasyon gerekiyor, ${call}` : "");
       // Soğukta asıl öneri evde kalmaktır; mekân, evi ısınmayan veya dışarıda kalan içindir
       $("alHow").innerHTML = `${cold ? "Eviniz sıcaksa çıkmayın. Isınacak en yakın kapalı yer" : "En yakın uygun serin yer"} <b>${esc(target.name)}</b> (${esc(category(target.category).label.toLocaleLowerCase("tr"))}): ${km(target.distance_km)} ${compass(DIR_AT, target.bearing)}, ${how}. ${open}`;
     } else {
@@ -896,7 +943,8 @@
       where && esc(where),
       s.distance_km != null && `${km(s.distance_km)} uzakta`,
       kind === "heat" && `Yaklaşık ${cooler(s.cool_bonus_c)}`,
-      esc(hours(s.open_hours)),
+      hoursLine(s) + (s.hours_src ? ` (${esc(s.hours_src)})` : ""),
+      phoneLink(s) && `Telefon: ${phoneLink(s)}`,
       s.note && esc(s.note),
     ]
       .filter(Boolean)
@@ -922,7 +970,7 @@
       return `<span class="si-icon">${cat.icon}</span>
         <span class="si-name">${esc(s.name)}</span>
         <span class="si-diff">${s.temp_diff != null ? `${num(s.temp_diff)} °C` : ""}</span>
-        <span class="si-meta">${km(s.distance_km)} · ${esc(cat.label)} · ${esc(hours(s.open_hours))}${s.note && kind === "heat" ? `<br>${esc(s.note)}` : ""}</span>`;
+        <span class="si-meta">${km(s.distance_km)} · ${esc(cat.label)}<br>${hoursLine(s)}${s.note && (kind === "heat" || needsBooking(s)) ? `<br>${esc(s.note)}` : ""}</span>`;
     });
   }
 
@@ -1027,6 +1075,8 @@
     const to = [target.lat, target.lon];
     $("routePanel").hidden = false;
     $("rtTitle").textContent = target.name;
+    const info = target.category ? [hoursLine(target), phoneLink(target) && `Telefon: ${phoneLink(target)}`, needsBooking(target) && esc(target.note)] : [];
+    $("rtInfo").innerHTML = info.filter(Boolean).join("<br>");
     $("rtSummary").textContent = `Kuş uçuşu ${km(target.distance_km)}. Yol tarifi alınıyor…`;
     $("rtSteps").replaceChildren();
     $("rtWarn").hidden = true;
@@ -1260,6 +1310,11 @@
   }
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => selectTab(t.dataset.tab)));
 
+  $("spDays").onchange = () => {
+    const timed = $("spDays").value.includes("-");
+    $("spTimes").hidden = !timed;
+    $("spFrom").required = $("spTo").required = timed;
+  };
   $("addSpotForm").onsubmit = async (e) => {
     e.preventDefault();
     const form = e.target;
@@ -1270,7 +1325,7 @@
       lon: state.lon,
       cool_bonus_c: parseFloat($("spBonus").value || "2.5"),
       ac_available: $("spAC").checked,
-      open_hours: $("spHours").value.trim() || "08:00-22:00",
+      open_hours: $("spDays").value.includes("-") ? `${$("spDays").value} ${$("spFrom").value}-${$("spTo").value}` : $("spDays").value,
       note: $("spNote").value.trim(),
     };
     try {
@@ -1280,6 +1335,7 @@
         body: JSON.stringify(payload),
       });
       form.reset();
+      $("spDays").onchange();
       responses.clear();
       [areas.grid, areas.spots].forEach((a) => a && (a.key = null)); // yeni mekân yüzeyi de serinletir
       updateStats(await apiGet("/api/stats"));
