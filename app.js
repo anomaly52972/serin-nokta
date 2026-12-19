@@ -950,8 +950,8 @@
         const el = document.createElement("button");
         el.type = "button";
         el.className = `ol-day level-${d.level} ${d.kind}`;
-        el.setAttribute("aria-label", `${dayName(d.date)}: ${riskName(d)}, hissedilen ${deg(d.hi_c)}`);
-        el.innerHTML = `<span>${esc(dayName(d.date, "short"))}</span><i></i><b>${num(d.hi_c, 0)}°</b>`;
+        el.setAttribute("aria-label", `${dayName(d.date)}: ${riskName(d)}, hissedilen en yüksek ${deg(Math.round(d.hi_max))}, en düşük ${deg(Math.round(d.hi_min))}`);
+        el.innerHTML = `<span>${esc(dayName(d.date, "short"))}</span><i></i><b>${num(d.hi_max, 0)}°</b><small>${num(d.hi_min, 0)}°</small>`;
         el.onclick = () => showDay(d, el);
         return el;
       })
@@ -962,7 +962,8 @@
 
   function showDay(d, el) {
     for (const x of $("olDays").children) x.setAttribute("aria-pressed", String(x === el));
-    const range = `Sıcaklık ${num(d.temp_min, 0)} ile ${deg(Math.round(d.temp_max))} arasında.`;
+    const [low, high] = [Math.round(d.hi_min), Math.round(d.hi_max)];
+    const range = low === high ? `Hissedilen ${deg(high)}.` : `Hissedilen ${num(low)} ile ${deg(high)} arasında.`;
     $("olDetail").innerHTML = d.level
       ? `<b>${esc(dayName(d.date))}: ${esc(riskName(d).toLocaleLowerCase("tr"))}.</b> ${riskHours(d)} ${range}`
       : `<b>${esc(dayName(d.date))}: sıcak veya soğuk riski beklenmiyor.</b> ${range}`;

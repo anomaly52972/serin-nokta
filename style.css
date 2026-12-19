@@ -327,7 +327,9 @@ select, input[type=text], input[type=number], input[type=time] {
 .ol-day { --lvl: var(--lvl-0); display: grid; justify-items: center; gap: 5px; min-height: 64px; padding: 7px 2px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); color: inherit; cursor: pointer; }
 .ol-day span { font-size: 12.5px; }
 .ol-day i { width: 26px; height: 6px; border-radius: 3px; background: var(--lvl); }
-.ol-day b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.ol-day b, .ol-day small { line-height: 1.2; font-variant-numeric: tabular-nums; }
+.ol-day b { font-size: 15px; }
+.ol-day small { font-size: 13px; color: var(--muted); }
 .ol-day.level-1 { --lvl: var(--lvl-1); }
 .ol-day.level-2 { --lvl: var(--lvl-2); }
 .ol-day.level-3 { --lvl: var(--lvl-3); }

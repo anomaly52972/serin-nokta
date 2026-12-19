@@ -16,7 +16,7 @@ window.SerinMotor = (() => {
   }
   const load = (path) =>
     once(`data/${path}.json`, async () => {
-      const r = await fetch(`data/${path}.json?v=65ca6e00`);
+      const r = await fetch(`data/${path}.json?v=37e19868`);
       if (!r.ok) throw new Error("veri dosyası alınamadı");
       return r.json();
     });
@@ -823,15 +823,19 @@ window.SerinMotor = (() => {
     return rows;
   }
 
-  // Her gün için en riskli saat ve riskli aralıklar; geçmiş saatler sayılmaz
+  // Her gün için en riskli saat, riskli aralıklar ve hissedilenin en düşük / en yüksek değeri.
+  // Risk hesabında geçmiş saatler sayılmaz; en düşük ve en yüksek değer günün tamamınındır.
   function outlook(rows, nowHour, feel, age, factors, cfg) {
     const days = new Map();
+    const felt = new Map();
     for (const row of rows) {
-      if (row.time < nowHour) continue;
-      const { t, hi, w } = feel(row);
+      const { hi, w } = feel(row);
       const date = row.time.slice(0, 10);
+      if (!felt.has(date)) felt.set(date, []);
+      felt.get(date).push(hi);
+      if (row.time < nowHour) continue;
       if (!days.has(date)) days.set(date, []);
-      days.get(date).push({ hour: +row.time.slice(11, 13), t, hi, risk: computeRisk(hi, w, age, factors, cfg) });
+      days.get(date).push({ hour: +row.time.slice(11, 13), hi, risk: computeRisk(hi, w, age, factors, cfg) });
     }
     const worse = (a, b) => a.risk.level - b.risk.level || a.risk.score - b.risk.score || Math.abs(a.hi - COLD_BELOW_C) - Math.abs(b.hi - COLD_BELOW_C);
     const clock = (h) => `${String(h).padStart(2, "0")}:00`;
@@ -844,11 +848,10 @@ window.SerinMotor = (() => {
         if (runs.length && h - runs.at(-1)[1] <= 2) runs.at(-1)[1] = h + 1;
         else runs.push([h, h + 1]);
       }
-      const temps = hours.map((h) => h.t);
       return {
         date, kind: risk.kind, level: risk.level, level_info: risk.level_info, score: risk.score, hi_c: round(hi, 1),
         peak: clock(hour), spans: runs.map((r) => r.map(clock)), all_day: risky.length === hours.length,
-        temp_min: round(Math.min(...temps), 1), temp_max: round(Math.max(...temps), 1),
+        hi_min: round(Math.min(...felt.get(date)), 1), hi_max: round(Math.max(...felt.get(date)), 1),
       };
     });
   }
@@ -872,9 +875,7 @@ window.SerinMotor = (() => {
     const { here, district } = await localClimate(lat, lon, 1, "");
     const feel = (row) => {
       const w = simulate(row, sim);
-      if (!here) return { t: w.temp_c, hi: feelsLike(w.temp_c, w.rh, w.wind_kmh), w };
-      const [t, , hi] = neighborhoodClimate(here, w, district);
-      return { t, hi, w };
+      return { hi: here ? neighborhoodClimate(here, w, district)[2] : feelsLike(w.temp_c, w.rh, w.wind_kmh), w };
     };
     const nowHour = new Date(turkeyNow().ms).toISOString().slice(0, 13) + ":00";
     return {
