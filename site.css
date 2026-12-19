@@ -77,7 +77,7 @@ h1 { font-size: clamp(36px, 5vw, 60px); line-height: 1.06; letter-spacing: -0.02
 .shot { margin-top: 28px; }
 .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; }
 figcaption { margin-top: 10px; font-size: 15px; color: var(--muted); }
-.points { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 44px; margin-top: 34px; padding: 0; list-style: none; }
+.points { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 44px; margin-top: 34px; padding: 0; list-style: none; }
 .points p { margin-top: 6px; color: var(--muted); }
 
 /* ---------- 112 ---------- */

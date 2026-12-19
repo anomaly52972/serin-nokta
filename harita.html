@@ -8,10 +8,10 @@
   <link rel="icon" href="icon.png" />
   <link rel="preconnect" href="https://tile.openstreetmap.org" />
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=df21f5dc" />
+  <link rel="stylesheet" href="style.css?v=65ca6e00" />
   <script defer src="vendor/leaflet/leaflet.js"></script>
-  <script defer src="motor.js?v=df21f5dc"></script>
-  <script defer src="app.js?v=df21f5dc"></script>
+  <script defer src="motor.js?v=65ca6e00"></script>
+  <script defer src="app.js?v=65ca6e00"></script>
 </head>
 <body>
   <header class="topbar">
@@ -36,10 +36,23 @@
       <strong id="alTitle"></strong>
       <p id="alHow"></p>
       <p id="alSos"></p>
+      <p id="alNext" hidden></p>
     </div>
     <div class="al-actions">
       <button id="alRoute" class="btn" type="button">Yol tarifi</button>
       <button id="alClose" class="btn" type="button">Kapat</button>
+    </div>
+  </section>
+
+  <section class="alert early" id="earlyAlert" role="status" hidden>
+    <svg class="al-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></svg>
+    <div class="al-text">
+      <strong id="eaTitle"></strong>
+      <p id="eaWhen"></p>
+      <p id="eaPrep"></p>
+    </div>
+    <div class="al-actions">
+      <button id="eaClose" class="btn" type="button">Kapat</button>
     </div>
   </section>
 
@@ -84,6 +97,12 @@
         <button class="recs-more" id="recsMore" type="button" hidden></button>
         <div class="rc-meta" id="rcMeta">Haritada bir noktaya tıklayın</div>
       </div>
+
+      <section class="outlook" id="outlook" aria-label="Önümüzdeki günlerin riski">
+        <div class="ol-head"><h2>Önümüzdeki günler</h2><span>en riskli saatte hissedilen</span></div>
+        <div class="ol-days" id="olDays"></div>
+        <p class="ol-detail" id="olDetail" role="status">Tahmin alınıyor…</p>
+      </section>
 
       <section class="route" id="routePanel" aria-label="Yol tarifi" hidden>
         <div class="rt-head">
@@ -222,7 +241,7 @@
           <div><dt>Mahalle</dt><dd id="stNb">—</dd></div>
           <div><dt>Mekân</dt><dd id="stSpot">—</dd></div>
         </dl>
-        <p class="hint">Sürüm 2.1</p>
+        <p class="hint">Sürüm 2.2</p>
       </section>
     </aside>
   </main>

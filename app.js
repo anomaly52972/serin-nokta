@@ -773,6 +773,7 @@
     saveState();
     selectedMarker.setLatLng([lat, lon]);
     closeRoute();
+    clearOutlook("Tahmin alınıyor…");
     $("spCoord").textContent = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
     const synced = mode === "grid" ? syncLayers() : null;
 
@@ -799,6 +800,7 @@
     renderDanger(res);
     renderSpots(res.cooling_spots);
     renderNeighborhoods(res.better_neighborhoods);
+    loadOutlook(seq, params, res.risk.level);
     if (syncSeq === drawnSeq) renderLabels(); // iğneler değişti, etiket yerleri yeniden hesaplanır
     await synced;
   }
@@ -816,6 +818,7 @@
     $("selTemp").textContent = "";
     $("recsMore").hidden = true;
     $("dangerAlert").hidden = true;
+    clearOutlook("");
     spotLayer.clearLayers();
   }
 
@@ -909,6 +912,87 @@
     const target = [...spotMarkers.keys()].find((s) => s.id === refuge.id);
     selectTab("spots");
     focusRoute(target, document.querySelector(`#spotsList .spot-item[data-i="${[...spotMarkers.keys()].indexOf(target)}"]`), refuge.travel);
+  };
+
+  /* ---------- Erken uyarı: önümüzdeki günler ---------- */
+  let earlyDismissed = "";
+  const isoDay = (shift) => new Date(Date.now() + (3 + 24 * shift) * 3600 * 1000).toISOString().slice(0, 10); // Türkiye saati
+  function dayName(date, style = "long") {
+    if (date === isoDay(0)) return "Bugün";
+    if (date === isoDay(1)) return "Yarın";
+    return new Date(`${date}T00:00:00Z`).toLocaleDateString("tr-TR", { weekday: style, timeZone: "UTC" });
+  }
+  const riskName = (d) => (d.kind === "cold" ? d.level_info.name : ["Normal", "Sıcakta dikkat", "Yüksek sıcak riski", "Tehlikeli sıcak"][d.level]);
+  const spans = (d) =>
+    d.all_day ? "Gün boyu riskli" : `Riskli saatler ${d.spans.map(([a, b]) => `${clock(a)}–\u2060${clock(b)}`).join(" ve ")}`;
+  const riskHours = (d) => `${spans(d)}; en ağırı ${clock(d.peak)} civarı.`;
+
+  function clearOutlook(text) {
+    $("earlyAlert").hidden = $("alNext").hidden = true;
+    $("olDays").replaceChildren();
+    $("olDetail").textContent = text;
+    $("outlook").hidden = !text;
+  }
+
+  async function loadOutlook(seq, params, levelNow) {
+    const query = new URLSearchParams(["lat", "lon", "age", "factors", "sim"].map((k) => [k, params.get(k)]));
+    let res;
+    try {
+      res = await apiGet(`/api/forecast?${query}`);
+    } catch (_) {
+      if (seq === querySeq) clearOutlook("Önümüzdeki günlerin tahmini alınamadı.");
+      return;
+    }
+    if (seq !== querySeq || !res.days.length) return;
+    const worst = res.days.reduce((a, b) => (b.level > a.level ? b : a));
+    $("olDays").replaceChildren(
+      ...res.days.map((d) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = `ol-day level-${d.level} ${d.kind}`;
+        el.setAttribute("aria-label", `${dayName(d.date)}: ${riskName(d)}, hissedilen ${deg(d.hi_c)}`);
+        el.innerHTML = `<span>${esc(dayName(d.date, "short"))}</span><i></i><b>${num(d.hi_c, 0)}°</b>`;
+        el.onclick = () => showDay(d, el);
+        return el;
+      })
+    );
+    showDay(worst, $("olDays").children[res.days.indexOf(worst)]);
+    renderEarly(res, levelNow);
+  }
+
+  function showDay(d, el) {
+    for (const x of $("olDays").children) x.setAttribute("aria-pressed", String(x === el));
+    const range = `Sıcaklık ${num(d.temp_min, 0)} ile ${deg(Math.round(d.temp_max))} arasında.`;
+    $("olDetail").innerHTML = d.level
+      ? `<b>${esc(dayName(d.date))}: ${esc(riskName(d).toLocaleLowerCase("tr"))}.</b> ${riskHours(d)} ${range}`
+      : `<b>${esc(dayName(d.date))}: sıcak veya soğuk riski beklenmiyor.</b> ${range}`;
+  }
+
+  // Şu an tehlike yoksa yaklaşan tehlike ayrı bantta, varsa yalnızca ağırlaşacağı asıl uyarıda yazılır
+  function renderEarly({ name, district, days }, levelNow) {
+    const heavier = levelNow >= 2 && days.find((d) => d.level > levelNow);
+    $("alNext").hidden = !heavier;
+    if (heavier) $("alNext").textContent = `Ağırlaşıyor: ${dayName(heavier.date).toLocaleLowerCase("tr")} ${clock(heavier.peak)} civarında ${riskName(heavier).toLocaleLowerCase("tr")}, hissedilen ${deg(heavier.hi_c)} bekleniyor.`;
+    const risky = days.filter((d) => d.level >= 2);
+    const first = risky[0];
+    const key = first && `${first.date}|${first.kind}|${first.level}|${name}|${district}`;
+    const box = $("earlyAlert");
+    box.hidden = !first || levelNow >= 2 || key === earlyDismissed;
+    if (box.hidden) return;
+    const cold = first.kind === "cold";
+    box.classList.toggle("cold", cold);
+    box.dataset.key = key;
+    $("eaTitle").textContent = `${state.sim ? "Simülasyon · " : ""}Erken uyarı: ${dayName(first.date)} ${riskName(first).toLocaleLowerCase("tr")}. ${name}, ${district}`;
+    const others = risky.slice(1).map((d) => dayName(d.date).toLocaleLowerCase("tr"));
+    const also = others.length ? ` Riskli diğer günler: ${others.join(", ")}.` : "";
+    $("eaWhen").textContent = `${riskHours(first)} Hissedilen sıcaklık ${deg(first.hi_c)} olabilir.${also} Bu bir tahmindir, değişebilir.`;
+    $("eaPrep").textContent = cold
+      ? "İlaç, yiyecek ve yakacağınızı önceden hazırlayın; bu saatlerde dışarı çıkmayı planlamayın."
+      : "İlaç ve içme suyunuzu önceden hazırlayın; dışarıdaki işlerinizi daha serin saatlere alın.";
+  }
+  $("eaClose").onclick = () => {
+    earlyDismissed = $("earlyAlert").dataset.key;
+    $("earlyAlert").hidden = true;
   };
 
   function updateRecsToggle() {

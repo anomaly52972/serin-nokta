@@ -16,7 +16,7 @@ window.SerinMotor = (() => {
   }
   const load = (path) =>
     once(`data/${path}.json`, async () => {
-      const r = await fetch(`data/${path}.json?v=df21f5dc`);
+      const r = await fetch(`data/${path}.json?v=65ca6e00`);
       if (!r.ok) throw new Error("veri dosyası alınamadı");
       return r.json();
     });
@@ -802,6 +802,88 @@ window.SerinMotor = (() => {
     };
   }
 
+  /* ---------- forecast.py: erken uyarı ---------- */
+  const FORECAST_DAYS = 5;
+  const HOURLY = { temp_c: "temperature_2m", rh: "relative_humidity_2m", wind_kmh: "wind_speed_10m", wind_dir: "wind_direction_10m" };
+  const AIR_HOURLY = { pm25: "pm2_5", o3: "ozone", no2: "nitrogen_dioxide" };
+
+  function hourlyWeather(wx, air) {
+    const { hourly, daily } = wx;
+    const airAt = new Map((air.hourly?.time || []).map((t, i) => [t, i]));
+    const rows = [];
+    hourly.time.forEach((time, i) => {
+      const row = { time, source: "" };
+      for (const [k, name] of Object.entries(HOURLY)) row[k] = hourly[name][i];
+      if (row.temp_c == null) return;
+      row.rh ??= 55;
+      row.tmin_c = daily.temperature_2m_min[daily.time.indexOf(time.slice(0, 10))] ?? row.temp_c;
+      for (const [k, name] of Object.entries(AIR_HOURLY)) row[k] = air.hourly?.[name]?.[airAt.get(time)] ?? null;
+      rows.push(row);
+    });
+    return rows;
+  }
+
+  // Her gün için en riskli saat ve riskli aralıklar; geçmiş saatler sayılmaz
+  function outlook(rows, nowHour, feel, age, factors, cfg) {
+    const days = new Map();
+    for (const row of rows) {
+      if (row.time < nowHour) continue;
+      const { t, hi, w } = feel(row);
+      const date = row.time.slice(0, 10);
+      if (!days.has(date)) days.set(date, []);
+      days.get(date).push({ hour: +row.time.slice(11, 13), t, hi, risk: computeRisk(hi, w, age, factors, cfg) });
+    }
+    const worse = (a, b) => a.risk.level - b.risk.level || a.risk.score - b.risk.score || Math.abs(a.hi - COLD_BELOW_C) - Math.abs(b.hi - COLD_BELOW_C);
+    const clock = (h) => `${String(h).padStart(2, "0")}:00`;
+    return [...days].slice(0, FORECAST_DAYS).map(([date, hours]) => {
+      const top = hours.reduce((best, h, i) => (worse(h, hours[best]) > 0 ? i : best), 0);
+      const { hi, risk, hour } = hours[top];
+      const risky = hours.filter((h) => h.risk.level >= Math.min(risk.level, 2));
+      const runs = []; // aradaki iki saate kadar boşluk birleştirilir
+      for (const { hour: h } of risk.level ? risky : []) {
+        if (runs.length && h - runs.at(-1)[1] <= 2) runs.at(-1)[1] = h + 1;
+        else runs.push([h, h + 1]);
+      }
+      const temps = hours.map((h) => h.t);
+      return {
+        date, kind: risk.kind, level: risk.level, level_info: risk.level_info, score: risk.score, hi_c: round(hi, 1),
+        peak: clock(hour), spans: runs.map((r) => r.map(clock)), all_day: risky.length === hours.length,
+        temp_min: round(Math.min(...temps), 1), temp_max: round(Math.max(...temps), 1),
+      };
+    });
+  }
+
+  // İlçe merkezinin saatlik tahmini bir saat saklanır; seçilen nokta dışarı gönderilmez
+  const forecasts = new Map(); // ilçe kimliği -> { at, job }
+  function districtForecast(d) {
+    const cached = forecasts.get(d.id);
+    if (cached && Date.now() - cached.at < 3600 * 1000) return cached.job;
+    const job = Promise.all([
+      openMeteo(WX_URL, [d], { hourly: Object.values(HOURLY).join(), daily: "temperature_2m_min", forecast_days: FORECAST_DAYS }),
+      openMeteo(AQ_URL, [d], { hourly: Object.values(AIR_HOURLY).join(), forecast_days: FORECAST_DAYS }).catch(() => [{}]),
+    ]).then(([[wx], [air]]) => hourlyWeather(wx, air));
+    forecasts.set(d.id, { at: Date.now(), job });
+    job.catch(() => forecasts.delete(d.id));
+    return job;
+  }
+
+  async function forecast({ lat, lon, age, factors, sim }) {
+    const cfg = await index();
+    const { here, district } = await localClimate(lat, lon, 1, "");
+    const feel = (row) => {
+      const w = simulate(row, sim);
+      if (!here) return { t: w.temp_c, hi: feelsLike(w.temp_c, w.rh, w.wind_kmh), w };
+      const [t, , hi] = neighborhoodClimate(here, w, district);
+      return { t, hi, w };
+    };
+    const nowHour = new Date(turkeyNow().ms).toISOString().slice(0, 13) + ":00";
+    return {
+      name: (here || district).name,
+      district: district.name,
+      days: outlook(await districtForecast(district), nowHour, feel, age, factors, cfg),
+    };
+  }
+
   /* ---------- Adresler ---------- */
   async function stats() {
     const { counts } = await index();
@@ -828,6 +910,7 @@ window.SerinMotor = (() => {
     "/api/neighborhoods": withWeather(neighborhoods),
     "/api/grid": withWeather(grid),
     "/api/cooler": withWeather(cooler),
+    "/api/forecast": withWeather(forecast),
   };
 
   async function request(url, options) {
