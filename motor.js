@@ -16,7 +16,7 @@ window.SerinMotor = (() => {
   }
   const load = (path) =>
     once(`data/${path}.json`, async () => {
-      const r = await fetch(`data/${path}.json`);
+      const r = await fetch(`data/${path}.json?v=d687bc47`);
       if (!r.ok) throw new Error("veri dosyası alınamadı");
       return r.json();
     });
@@ -268,11 +268,24 @@ window.SerinMotor = (() => {
     return out;
   }
 
-  // İl ortancası 35 °C'ye taşınır, iller arası fark yarıya iner (app.py HEATWAVE_MEDIAN_C)
-  function withHeatwave(w, on) {
-    if (!on) return w;
+  // İl ortancası bu sıcaklığa taşınır, iller arası fark yarıya iner (app.py _simulate)
+  const SIM_MEDIAN_C = { heat: 35, cold: -8 };
+  function simulate(w, sim) {
+    if (!(sim in SIM_MEDIAN_C)) return w;
     const temps = Object.values(weather.provinces).map((p) => p.temp_c).sort((a, b) => a - b);
-    const temp = Math.max(w.temp_c + 4, 35 + (w.temp_c - temps[temps.length >> 1]) * 0.5);
+    const shifted = SIM_MEDIAN_C[sim] + (w.temp_c - temps[temps.length >> 1]) * 0.5;
+    if (sim === "cold") {
+      const temp = Math.min(w.temp_c - 4, shifted);
+      return {
+        ...w,
+        temp_c: temp,
+        tmin_c: Math.min(w.tmin_c - 4, temp - 5),
+        rh: Math.max(60, Math.min(90, w.rh)),
+        wind_kmh: Math.max(20, w.wind_kmh || 0),
+        source: w.source + " + soğuk dalgası simülasyonu",
+      };
+    }
+    const temp = Math.max(w.temp_c + 4, shifted);
     return {
       ...w,
       temp_c: temp,
@@ -282,17 +295,17 @@ window.SerinMotor = (() => {
     };
   }
 
-  function districtWeather(d, provinces, heatwave) {
+  function districtWeather(d, provinces, sim) {
     const guess = interpolate(d, provinces);
     const own = weather.districts[d.id];
     // İlçe için yalnızca hava istenir; kirlilik değerleri yakın illerden gelir
     const { pm25, pm10, no2, o3 } = guess;
-    return withHeatwave(own ? { ...own, pm25, pm10, no2, o3 } : guess, heatwave);
+    return simulate(own ? { ...own, pm25, pm10, no2, o3 } : guess, sim);
   }
-  function weatherLookup(provinces, heatwave) {
+  function weatherLookup(provinces, sim) {
     const seen = new Map();
     return (d) => {
-      if (!seen.has(d.id)) seen.set(d.id, districtWeather(d, provinces, heatwave));
+      if (!seen.has(d.id)) seen.set(d.id, districtWeather(d, provinces, sim));
       return seen.get(d.id);
     };
   }
@@ -324,6 +337,22 @@ window.SerinMotor = (() => {
     return ((hi - 32) * 5) / 9;
   }
 
+  // Rüzgârla hissedilen soğuk: 10 °C altında ve 4,8 km/sa üstünde geçerli
+  function windChill(t, wind) {
+    if (wind == null || wind < 4.8 || t > 10) return t;
+    const v = wind ** 0.16;
+    return Math.min(t, 13.12 + 0.6215 * t - 11.37 * v + 0.3965 * t * v);
+  }
+
+  // Hissedilen sıcaklık: soğukta rüzgâr, sıcakta nem belirler; arada havanın kendisi
+  function feelsLike(t, rh, wind) {
+    if (t <= 10) return windChill(t, wind);
+    return t >= 20 ? heatIndex(t, rh) : t;
+  }
+
+  // Deniz esintisi ve park gölgesi sıcakta serinletir; 12 °C altında bu etki yoktur
+  const summerWeight = (t) => nrm(t, 12, 24);
+
   // Mikroiklim düzeltmesi öğleden sonra 15.00 için yapılır (risk.py varsayılanı)
   const NIGHT = (Math.cos((2 * Math.PI * (15 - 3)) / 24) + 1) / 2;
 
@@ -337,18 +366,23 @@ window.SerinMotor = (() => {
         onshore = Math.abs(turn - 180) <= 70 ? 1 : 0.45;
       } else onshore = w.wind_dir >= 200 && w.wind_dir <= 340 ? 1 : 0.45;
     }
-    const sea = Math.exp(-(n.coast_km ?? 12) / 1.8);
+    const sea = Math.exp(-(n.coast_km ?? 12) / 1.8) * summerWeight(w.temp_c);
     const t = w.temp_c - LAPSE * dz + imp * (1 + 1.8 * NIGHT) - 2.2 * sea * onshore;
     const rh = Math.max(8, Math.min(98, w.rh - 5 * imp + 8 * sea));
-    return [round(t, 2), round(rh, 1), round(heatIndex(t, rh), 2)];
+    return [round(t, 2), round(rh, 1), round(feelsLike(t, rh, w.wind_kmh), 2)];
   }
 
+  const COLD_BELOW_C = 12; // hissedilen bunun altındaysa soğuk, üstündeyse sıcak riski hesaplanır
+
   function computeRisk(hi, w, age, factors, cfg) {
-    let hazard = clamp01(0.68 * nrm(hi, 26, 45) + 0.32 * nrm(w.tmin_c, 19, 29));
-    if (hi < 26) hazard *= 0.35;
+    const cold = hi < COLD_BELOW_C;
+    let hazard = cold
+      ? clamp01(0.75 * nrm(-hi, -2, 33) + 0.25 * nrm(-w.tmin_c, 5, 30))
+      : clamp01(0.68 * nrm(hi, 26, 45) + 0.32 * nrm(w.tmin_c, 19, 29));
+    if (!cold && hi < 26) hazard *= 0.35;
     const base = 100 * hazard * (0.55 + 0.45 * 0.5);
     let mult = 1 + (cfg.ages[age] || 0);
-    for (const f of factors) mult += cfg.factors[f]?.mult || 0;
+    for (const f of factors) mult += cfg.factors[f]?.[cold ? "cold" : "mult"] || 0;
     let air = 0;
     if (w.pm25 != null) air += 0.25 * nrm(w.pm25, 10, 45);
     if (w.o3 != null) air += 0.12 * nrm(w.o3, 60, 140);
@@ -356,12 +390,37 @@ window.SerinMotor = (() => {
     air = round(Math.min(0.45, air), 3);
     mult += air * (factors.includes("copd") || factors.includes("heart") ? 1.4 : 0.5);
     const score = round(Math.min(100, base * mult), 1);
-    const level = score >= 70 || hi >= 41 ? 3 : score >= 45 || hi >= 35 ? 2 : score >= 22 || hi >= 29 ? 1 : 0;
-    return { score, base_score: round(base, 1), multiplier: round(mult, 2), aq_penalty: air, level, level_info: cfg.levels[level] };
+    const beyond = (coldLimit, heatLimit) => (cold ? hi <= coldLimit : hi >= heatLimit);
+    const level = score >= 70 || beyond(-35, 41) ? 3 : score >= 45 || beyond(-20, 35) ? 2 : score >= 22 || beyond(-8, 29) ? 1 : 0;
+    return { kind: cold ? "cold" : "heat", score, base_score: round(base, 1), multiplier: round(mult, 2), aq_penalty: air, level, level_info: (cold ? cfg.cold_levels : cfg.levels)[level] };
+  }
+
+  function coldRecommendations(risk, has, pm25, near) {
+    const out = [];
+    if (risk.level === 0) out.push("Soğuk şu an sağlık açısından olağan düzeyde. Dışarı çıkarken kat kat giyinin.");
+    else
+      out.push(
+        "Dışarıda az kalın; kat kat giyinin, baş, boyun, el ve ayaklarınızı kuru ve sıcak tutun.",
+        "Evde en az bir odayı 18 °C ve üzerinde tutun; gün içinde sıcak yemek ve içecek alın.",
+        "Karbonmonoksit zehirlenmesine dikkat: soba ve şofben bacasını denetletin, odayı havalandırın, kapalı yerde mangal yakmayın."
+      );
+    if (has("copd")) {
+      out.push("KOAH/solunum uyarısı: Soğuk hava solunum yollarını daraltabilir. Dışarıda ağzınızı ve burnunuzu atkıyla örtün, kurtarıcı inhalerinizi yanınızda bulundurun; belirtiler artarsa hekiminize başvurun.");
+      if (pm25 != null && pm25 >= 15)
+        out.push(`PM2,5 düzeyi yüksek (${pm25.toFixed(1)} µg/m³). Hava kirliyken dışarıda efor harcamayın, evi kirliliğin az olduğu saatlerde kısa süre havalandırın.`);
+    }
+    if (has("heart") || has("meds"))
+      out.push("Soğuk tansiyonu yükseltebilir: kar kürümek gibi ani ve ağır eforlardan kaçının. İlaçlarınızı hekiminize danışmadan bırakmayın veya değiştirmeyin.");
+    if (risk.level >= 1 && has("baby")) out.push("Bebeği kat kat giydirin; uyurken yüzünü açık bırakın, yatağına gevşek battaniye koymayın.");
+    if (has("alone") || has("mob")) out.push("Gün içinde en az iki kez bir yakınınızla telefonla durum kontrolü yapın.");
+    if ((has("noheat") || risk.level >= 2) && near) out.push(`En yakın kapalı mekân: ${near.name} (~${near.distance_km.toFixed(1)} km).`);
+    if (has("out")) out.push("Açık hava işini kısa tutun; sık sık kapalı yerde ısınma molası verin, ıslanan giysiyi hemen değiştirin.");
+    return out;
   }
 
   function recommendations(risk, factors, hi, pm25, near) {
     const has = (f) => factors.includes(f);
+    if (risk.kind === "cold") return coldRecommendations(risk, has, pm25, near);
     const out = [];
     if (risk.level === 0 && hi < 27) out.push("Sıcaklık sağlık açısından olağan düzeyde. Gün boyu düzenli su içmeyi sürdürün.");
     else
@@ -439,20 +498,23 @@ window.SerinMotor = (() => {
     return usual[0] <= hour && hour < usual[1] && (usual[2] || now.weekday < 5);
   }
 
-  function pickRefuge(spots, lat, lon, age, factors, now) {
+  // Soğukta yalnızca kapalı mekânlar uygundur; park ve sahil önerilmez
+  const isIndoor = (s) => s.category in USUAL_HOURS;
+
+  function pickRefuge(spots, lat, lon, age, factors, now, kind) {
     let best = null;
     for (const s of spots) {
-      if (NOT_A_REFUGE.test(s.name)) continue;
+      if (NOT_A_REFUGE.test(s.name) || (kind === "cold" && !isIndoor(s))) continue;
       const state = isOpen(s.open_hours, now);
       const usable = state ?? usuallyOpen(s.category, now);
       // Aşırı sıcakta kapalı ve serin bir bina, en çok 600 m ek yola değer
-      const cost = s.distance_km + (s.category in USUAL_HOURS ? 0 : 0.6) + (usable ? 0 : 1000);
+      const cost = s.distance_km + (isIndoor(s) ? 0 : 0.6) + (usable ? 0 : 1000);
       if (!best || cost < best.cost) best = { cost, s, state, usable };
     }
     if (!best) return null;
     const { s, state, usable } = best;
     const frail = ["0-4", "65-74", "75+"].includes(age) || ["copd", "heart", "mob", "preg"].some((f) => factors.includes(f));
-    const car = s.distance_km > (factors.includes("mob") ? 0.4 : 1.2);
+    const car = s.distance_km > (factors.includes("mob") ? 0.4 : kind === "cold" ? 0.8 : 1.2);
     const bearing = (Math.atan2((s.lon - lon) * Math.cos(rad(lat)), s.lat - lat) * 180) / Math.PI;
     return {
       ...s,
@@ -468,16 +530,14 @@ window.SerinMotor = (() => {
   const widthKm = (lat) => 111.32 * Math.cos(rad(lat)); // 1 boylam derecesi
   const boxAround = (lat, lon, km) => [lon - km / widthKm(lat), lat - km / 111, lon + km / widthKm(lat), lat + km / 111];
 
-  async function localClimate(lat, lon, reachKm, heatwave) {
+  async function localClimate(lat, lon, reachKm, sim) {
     const { provinces, districts } = await index();
     const kx = widthKm(lat);
     let near = await inBox("nb", boxAround(lat, lon, reachKm + 4));
     if (near.length < 4) near = await inBox("nb", boxAround(lat, lon, reachKm + 25));
     const dist2 = (n) => ((n.lon - lon) * kx) ** 2 + ((n.lat - lat) * 110.95) ** 2;
     near.sort((a, b) => dist2(a) - dist2(b));
-    const spots = (await inBox("spots", boxAround(lat, lon, reachKm + 2)))
-      .filter((s) => ["park", "orman", "sahil"].includes(s.category)) // klimalı binalar sokağı soğutmaz
-      .map((s) => [s.lon, s.lat, Math.min(4.2, s.cool_bonus_c || 2), s.category === "park" ? 0.35 : 0.55, s.name]);
+    const green = (await inBox("spots", boxAround(lat, lon, reachKm + 2))).filter((s) => ["park", "orman", "sahil"].includes(s.category)); // klimalı binalar sokağı soğutmaz
 
     const local = await Promise.all((await platesIn([lon, lat, lon, lat])).map(places));
     const inside = local.flatMap((p) => p.nb).find((n) => n.geometry && covers(n.box, lon, lat) && contains(n.geometry, lon, lat));
@@ -489,10 +549,12 @@ window.SerinMotor = (() => {
     }
     const district = districts.get(districtId);
     await ensureDistricts([district]);
-    const w = districtWeather(district, provinces, heatwave);
+    const w = districtWeather(district, provinces, sim);
+    const summer = summerWeight(w.temp_c);
+    const spots = summer ? green.map((s) => [s.lon, s.lat, Math.min(4.2, s.cool_bonus_c || 2) * summer, s.category === "park" ? 0.35 : 0.55, s.name]) : [];
     const samples = near.slice(0, 300).map((n) => [n.lon, n.lat, ...neighborhoodClimate(n, w, district).slice(0, 2), n.name]);
 
-    // (sıcaklık, nem, ısı indeksi, yer adı)
+    // (sıcaklık, nem, hissedilen, yer adı)
     function at(y0, x0) {
       let total = 0;
       let t = 0;
@@ -520,17 +582,17 @@ window.SerinMotor = (() => {
           if (c > 0.6) label = name;
         }
       }
-      return [t - cool, rh, heatIndex(t - cool, rh), label];
+      return [t - cool, rh, feelsLike(t - cool, rh, w.wind_kmh), label];
     }
     return { at, here, district, w };
   }
 
-  async function grid({ lat, lon, cell_m, radius_m, heatwave }) {
+  async function grid({ lat, lon, cell_m, radius_m, sim }) {
     const cell = Math.max(60, Math.min(1000, cell_m));
     const half = Math.min(12, Math.max(4, Math.round(Math.max(500, Math.min(8000, radius_m)) / cell)));
     const dlat = cell / 110950;
     const dlon = cell / (111320 * Math.cos(rad(lat)));
-    const climate = await localClimate(lat, lon, (half * cell) / 1000, heatwave);
+    const climate = await localClimate(lat, lon, (half * cell) / 1000, sim);
     const out = { t: [], rh: [], hi: [], label: [] };
     for (let iy = half; iy >= -half; iy--)
       for (let ix = -half; ix <= half; ix++) {
@@ -554,15 +616,15 @@ window.SerinMotor = (() => {
     const r = computeRisk(hi, w, "18-64", ["copd"], cfg);
     return {
       temp_c: round(t, 1), rh: round(rh), hi_c: round(hi, 1),
-      risk_score: r.score, risk_level: r.level, risk_name: r.level_info.name, risk_color: r.level_info.color,
+      risk_kind: r.kind, risk_score: r.score, risk_level: r.level, risk_name: r.level_info.name, risk_color: r.level_info.color,
     };
   }
-  const areaProps = (w, cfg) => riskProps(w.temp_c, w.rh, heatIndex(w.temp_c, w.rh), w, cfg);
+  const areaProps = (w, cfg) => riskProps(w.temp_c, w.rh, feelsLike(w.temp_c, w.rh, w.wind_kmh), w, cfg);
 
-  async function provinceList({ heatwave }) {
+  async function provinceList({ sim }) {
     const cfg = await index();
     return cfg.provinces.map(({ box, ...p }) => {
-      const w = withHeatwave(weather.provinces[p.plate], heatwave);
+      const w = simulate(weather.provinces[p.plate], sim);
       return { ...p, pm25: w.pm25 != null ? round(w.pm25, 1) : null, source: w.source, fetched_at: w.fetched_at, ...areaProps(w, cfg) };
     });
   }
@@ -580,12 +642,12 @@ window.SerinMotor = (() => {
     return (a, b) => gap(a) - gap(b);
   }
 
-  async function districtsGeo({ bbox, heatwave }) {
+  async function districtsGeo({ bbox, sim }) {
     const cfg = await index();
     const list = [...cfg.districts.values()].filter((d) => overlaps(d.box, bbox)).sort(centerFirst(bbox));
     const plates = [...new Set(list.map((d) => d.plate))];
     const [shapes] = await Promise.all([Promise.all(plates.map(borders)), ensureDistricts(list)]);
-    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const weatherOf = weatherLookup(cfg.provinces, sim);
     const features = list.map((d) => {
       const { box, elev_m, ...rest } = d;
       return { type: "Feature", properties: { ...rest, ...areaProps(weatherOf(d), cfg) }, geometry: shapes[plates.indexOf(d.plate)].get(d.id) };
@@ -593,12 +655,12 @@ window.SerinMotor = (() => {
     return { type: "FeatureCollection", features };
   }
 
-  async function neighborhoods({ bbox, limit, heatwave }) {
+  async function neighborhoods({ bbox, limit, sim }) {
     const cfg = await index();
     const parts = await Promise.all((await platesIn(bbox)).map(places));
     const rows = parts.flatMap((p) => p.nb).filter((n) => overlaps(n.box, bbox)).slice(0, limit);
     await ensureDistricts([...new Set(rows.map((n) => n.district_id))].map((id) => cfg.districts.get(id)).sort(centerFirst(bbox)));
-    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const weatherOf = weatherLookup(cfg.provinces, sim);
     const features = [];
     const points = [];
     for (const n of rows) {
@@ -623,52 +685,62 @@ window.SerinMotor = (() => {
   }
 
   /* ---------- Seçilen nokta ---------- */
-  // Yarıçap içindeki serin mekânlar; hiç yoksa 150 km'ye kadar en yakın üçü
-  async function findSpots(lat, lon, curT, radius) {
+  // Yarıçap içindeki uygun mekânlar; hiç yoksa 150 km'ye kadar en yakın üçü. Soğukta yalnızca kapalı mekânlar
+  async function findSpots(lat, lon, curT, radius, kind) {
+    const cold = kind === "cold";
     for (const reach of [radius, 50, 150]) {
       const found = [];
       for (const s of await inBox("spots", boxAround(lat, lon, reach))) {
         const km = haversine(lat, lon, s.lat, s.lon);
-        if (km > reach) continue;
+        if (km > reach || (cold && !isIndoor(s))) continue;
         const bonus = s.cool_bonus_c || 2;
         found.push({
-          ...s, distance_km: round(km, 2), cool_bonus_c: round(bonus, 1), temp_diff: round(-bonus, 1),
-          est_temp_c: round(curT - bonus, 1), ac_available: !!s.ac_available,
+          ...s, distance_km: round(km, 2), cool_bonus_c: round(bonus, 1), temp_diff: cold ? null : round(-bonus, 1),
+          est_temp_c: cold ? null : round(curT - bonus, 1), ac_available: !!s.ac_available,
         });
       }
       if (found.length && reach > radius) return found.sort((a, b) => a.distance_km - b.distance_km).slice(0, 3);
-      // Yakınlık ile serinlik dengesi: 1 km ek yol, 1,2 °C serinliğe değer
-      const cost = (s) => s.distance_km * 1.2 - s.cool_bonus_c;
+      // Sıcakta yakınlık ile serinlik dengesi: 1 km ek yol, 1,2 °C serinliğe değer
+      const cost = (s) => (cold ? s.distance_km : s.distance_km * 1.2 - s.cool_bonus_c);
       if (found.length) return found.sort((a, b) => cost(a) - cost(b));
     }
     return [];
   }
 
-  async function coolerNeighborhoods(climate, { lat, lon, heatwave }, curT, curHi, radius) {
+  // Sıcakta daha serin, soğukta daha ılık mahalleler
+  async function betterNeighborhoods(climate, { lat, lon, sim }, curT, curHi, radius, kind) {
+    const cold = kind === "cold";
     const cfg = await index();
     const ref = climate.here || {};
     const rows = (await inBox("nb", boxAround(lat, lon, radius)))
       .map((n) => ({ n, km: haversine(lat, lon, n.lat, n.lon) }))
       .filter(({ n, km }) => n.id !== ref.id && km >= 0.25 && km <= radius);
     await ensureDistricts([...new Set(rows.map(({ n }) => n.district_id))].map((id) => cfg.districts.get(id)));
-    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const weatherOf = weatherLookup(cfg.provinces, sim);
     const found = [];
     for (const { n, km } of rows) {
       const d = cfg.districts.get(n.district_id);
       const [t, , hi] = neighborhoodClimate(n, weatherOf(d), d);
-      if (t - curT > -0.3) continue;
+      if ((cold ? t - curT : curT - t) < 0.3) continue;
       const coast = n.coast_km || 99;
+      const climb = (n.elev_m || 0) - (ref.elev_m || 0);
+      const denser = (n.impervious || 0.5) - (ref.impervious || 0.5);
       const reason = [];
-      if ((n.elev_m || 0) - (ref.elev_m || 0) >= 60) reason.push("yüksek rakım");
-      if (coast < 2 && coast < (ref.coast_km || 99) - 0.8) reason.push("kıyı esintisi");
-      if ((n.impervious || 0.5) < (ref.impervious || 0.5) - 0.1) reason.push("daha az betonlaşma");
+      if (cold) {
+        if (climb <= -60) reason.push("daha alçak");
+        if (denser > 0.1) reason.push("daha sık yapılaşma");
+      } else {
+        if (climb >= 60) reason.push("yüksek rakım");
+        if (coast < 2 && coast < (ref.coast_km || 99) - 0.8) reason.push("kıyı esintisi");
+        if (denser < -0.1) reason.push("daha az betonlaşma");
+      }
       found.push({
         id: n.id, name: n.name, district: d.name, lat: n.lat, lon: n.lon, distance_km: round(km, 2),
         elev_m: n.elev_m != null ? round(n.elev_m) : null, coast_km: round(n.coast_km || 0, 1), temp_c: t, hi_c: hi,
-        temp_diff: round(t - curT, 2), hi_diff: round(hi - curHi, 2), reason: reason.join(", ") || "daha düşük yerel sıcaklık",
+        temp_diff: round(t - curT, 2), hi_diff: round(hi - curHi, 2), reason: reason.join(", ") || (cold ? "daha yüksek yerel sıcaklık" : "daha düşük yerel sıcaklık"),
       });
     }
-    const cost = (x) => x.temp_diff + x.distance_km * 0.15;
+    const cost = (x) => x.distance_km * 0.15 - Math.abs(x.temp_diff);
     return found.sort((a, b) => cost(a) - cost(b));
   }
 
@@ -676,14 +748,18 @@ window.SerinMotor = (() => {
     const { lat, lon, age, factors, limit } = q;
     const radius = Math.max(1, Math.min(60, q.radius_km));
     const cfg = await index();
-    const climate = await localClimate(lat, lon, 1, q.heatwave);
+    const climate = await localClimate(lat, lon, 1, q.sim);
     const { w, here, district } = climate;
     const [curT, curRh, curHi] = climate.at(lat, lon);
     const risk = computeRisk(curHi, w, age, factors, cfg);
-    const [allSpots, nbs] = await Promise.all([findSpots(lat, lon, curT, radius), coolerNeighborhoods(climate, q, curT, curHi, radius)]);
-    const refuge = risk.level >= 2 ? pickRefuge(allSpots, lat, lon, age, factors, turkeyNow()) : null;
+    const [allSpots, nbs] = await Promise.all([
+      findSpots(lat, lon, curT, radius, risk.kind),
+      betterNeighborhoods(climate, q, curT, curHi, radius, risk.kind),
+    ]);
+    const refuge = risk.level >= 2 ? pickRefuge(allSpots, lat, lon, age, factors, turkeyNow(), risk.kind) : null;
     const spots = allSpots.slice(0, limit);
     if (refuge && spots.every((s) => s.id !== refuge.id)) spots[spots.length - 1] = allSpots.find((s) => s.id === refuge.id);
+    const nearest = refuge || spots[0] || (risk.kind === "heat" ? nbs[0] : null); // soğukta mahalle değil, kapalı bir bina gerekir
     return {
       query: q,
       location: {
@@ -697,10 +773,10 @@ window.SerinMotor = (() => {
         o3: w.o3, no2: w.no2, wind_kmh: w.wind_kmh, source: w.source, fetched_at: w.fetched_at,
       },
       risk,
-      recommendations: recommendations(risk, factors, curHi, w.pm25, refuge || spots[0] || nbs[0]),
+      recommendations: recommendations(risk, factors, curHi, w.pm25, nearest),
       refuge,
       cooling_spots: spots,
-      cooler_neighborhoods: nbs.slice(0, limit),
+      better_neighborhoods: nbs.slice(0, limit),
     };
   }
 
@@ -724,7 +800,7 @@ window.SerinMotor = (() => {
     "/api/literature": () => load("yayinlar"),
     "/api/weather-status": async () => ({ running: false, done: 0, total: 0, error: "" }),
     "/api/cooling-spots": spotsIn,
-    "/api/provinces": withWeather(async (q) => ({ provinces: await provinceList(q), heatwave: q.heatwave })),
+    "/api/provinces": withWeather(async (q) => ({ provinces: await provinceList(q), sim: q.sim })),
     "/api/provinces-geo": withWeather(provincesGeo),
     "/api/districts": withWeather(districtsGeo),
     "/api/neighborhoods": withWeather(neighborhoods),
@@ -749,7 +825,7 @@ window.SerinMotor = (() => {
       limit: number("limit", 10),
       age: p.get("age") || "65-74",
       factors: (p.get("factors") || "").split(",").filter(Boolean),
-      heatwave: p.get("heatwave") === "1",
+      sim: p.get("sim") || "",
       bbox: p.get("bbox")?.split(",").map(Number),
     });
   }

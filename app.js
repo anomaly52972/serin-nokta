@@ -18,14 +18,14 @@
   const AREA_ICON = svg('<path d="M12 21s-7-6.200-7-11.500a7 7 0 0 1 14 0C19 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/>');
   const category = (key) => CATEGORIES[key] || { label: key, icon: AREA_ICON };
 
-  // risk.py ALERT_LEVELS ile aynı renkler
-  const RISK_LEVELS = [
-    ["#8fae7e", "Normal"],
-    ["#dfb64c", "Dikkat"],
-    ["#d17a3c", "Yüksek"],
-    ["#b03a2e", "Acil"],
-  ];
-  const COLD = "#a9c0c6"; // "Normal" içinde 0 °C ve altının tonu
+  // risk.py ALERT_LEVELS ve COLD_LEVELS ile aynı renkler
+  const NORMAL = "#8fae7e";
+  const RISK_LEVELS = {
+    heat: [["#dfb64c", "Dikkat"], ["#d17a3c", "Yüksek"], ["#b03a2e", "Acil"]],
+    cold: [["#8db4d9", "Dikkat"], ["#3f76b5", "Yüksek"], ["#3b3a8f", "Tehlikeli"]],
+  };
+  const PALE = "#d3d8c4"; // "Normal" içinde 0 °C ve altının tonu
+  const INDOOR = new Set(["kutuphane", "kamu", "avm"]);
   // Sıcaklık yüzeyi: su, yaprak, kum, toprak
   const SURFACE_RAMP = ["#2f6f8f", "#6ea2ab", "#b5cdb4", "#f0e8cd", "#e2b47b", "#c87a4a", "#a5472e"];
 
@@ -57,11 +57,11 @@
     const x = Math.min(0.9999, Math.max(0, t)) * (stops.length - 1);
     return mix(stops[Math.floor(x)], stops[Math.floor(x) + 1], x % 1);
   }
-  const COLD_RGB = toRgb(COLD);
-  const NORMAL_RGB = toRgb(RISK_LEVELS[0][0]);
+  const PALE_RGB = toRgb(PALE);
+  const NORMAL_RGB = toRgb(NORMAL);
   // Risk rengi; "Normal" düzeyde soğuktan ılığa hafif ton farkı bölgeleri ayırt ettirir
   const riskFill = (p) =>
-    p.risk_level > 0 ? p.risk_color : `rgb(${mix(COLD_RGB, NORMAL_RGB, Math.min(1, Math.max(0, p.hi_c / 20)))})`;
+    p.risk_level > 0 ? p.risk_color : `rgb(${mix(PALE_RGB, NORMAL_RGB, Math.min(1, Math.max(0, p.hi_c / 20)))})`;
 
   // Yönler: 0 = kuzey, saat yönünde 45'er derece
   const DIR_AT = ["kuzeyde", "kuzeydoğuda", "doğuda", "güneydoğuda", "güneyde", "güneybatıda", "batıda", "kuzeybatıda"];
@@ -94,7 +94,7 @@
     lon: 27.1428,
     age: "65-74",
     factors: ["copd", "alone"],
-    heatwave: false,
+    sim: "", // "", "heat" veya "cold"; kaydedilmez, uygulama hep canlı havayla açılır
     radiusKm: 15,
     gridOn: true,
     surfaceKm: 2,
@@ -109,9 +109,12 @@
   if (hasLink) [state.lat, state.lon] = linked;
   if (!L.latLngBounds(TURKEY).contains([state.lat, state.lon])) Object.assign(state, { lat: 38.4237, lon: 27.1428 });
 
+  let kind = "heat"; // seçili noktadaki havaya göre: "heat" veya "cold"
+  const word = (heat, cold) => (kind === "cold" ? cold : heat);
+
   function saveState() {
     try {
-      localStorage.setItem("serinNoktaState", JSON.stringify(state));
+      localStorage.setItem("serinNoktaState", JSON.stringify({ ...state, sim: "" }));
     } catch (_) {}
   }
 
@@ -294,7 +297,7 @@
       color: "#fff",
       weight: 1.2,
       opacity: 1,
-      fillColor: isGreen(f.properties) ? "#5c8a58" : "#2f6f8f",
+      fillColor: isGreen(f.properties) ? "#5c8a58" : word("#2f6f8f", "#a5472e"),
       fillOpacity: 1,
       radius: map.getZoom() < 14 ? 4 : 6,
     }),
@@ -352,7 +355,8 @@
         onEachFeature(f, dot);
         return dot;
       });
-    if (name === "spots") return L.featureGroup(dots(data.items));
+    // Soğukta park ve sahil sığınak değildir, gösterilmez
+    if (name === "spots") return L.featureGroup(dots(data.items.filter((p) => kind === "heat" || INDOOR.has(p.category))));
     const layer = L.geoJSON(data, { renderer: areaRenderer, style: STYLES[name], onEachFeature });
     dots(data.points || []).forEach((d) => layer.addLayer(d));
     return layer;
@@ -431,7 +435,7 @@
       surfaceTip
         .setLatLng(e.latlng)
         .setContent(
-          `<b>${deg(g.t[i])}</b> ${esc(g.label[i])}<br>${d === "0" ? "Seçili noktayla aynı" : `Seçili noktadan ${d} °C daha ${diff < 0 ? "serin" : "sıcak"}`}<br>Hissedilen ${deg(g.hi[i])} · Nem %${g.rh[i]}<br>${away(e.latlng.lat, e.latlng.lng)}`
+          `<b>${deg(g.t[i])}</b> ${esc(g.label[i])}<br>${d === "0" ? "Seçili noktayla aynı" : `Seçili noktadan ${d} °C daha ${diff < 0 ? word("serin", "soğuk") : word("sıcak", "ılık")}`}<br>Hissedilen ${deg(g.hi[i])} · Nem %${g.rh[i]}<br>${away(e.latlng.lat, e.latlng.lng)}`
         )
         .addTo(map);
     });
@@ -453,34 +457,48 @@
     areas[name] = { key, data, layer: buildArea(name, data) };
   }
 
+  // Seçili noktanın havası sıcaktan soğuğa (veya tersine) geçtiğinde mekân katmanı ve sözcükler değişir
+  function setKind(next) {
+    if (next === kind) return;
+    kind = next;
+    $("map").classList.toggle("cold", kind === "cold");
+    $("tabSpots").textContent = word("Serin mekânlar", "Sıcak mekânlar");
+    if (!areas.spots) return;
+    const { key, data, bounds } = areas.spots;
+    setArea("spots", key, data);
+    areas.spots.bounds = bounds;
+    if (VISIBLE[mode].includes("spots")) areas.spots.layer.addTo(map);
+    renderLegend();
+  }
+
   const VIEW_URLS = {
-    dist: (bbox, hw) => `/api/districts?bbox=${bbox}&heatwave=${hw}`,
-    nb: (bbox, hw) => `/api/neighborhoods?bbox=${bbox}&limit=6000&heatwave=${hw}`,
+    dist: (bbox, sim) => `/api/districts?bbox=${bbox}&sim=${sim}`,
+    nb: (bbox, sim) => `/api/neighborhoods?bbox=${bbox}&limit=6000&sim=${sim}`,
     spots: (bbox) => `/api/cooling-spots?bbox=${bbox}&limit=600`,
   };
 
-  async function ensureArea(name, hw) {
+  async function ensureArea(name, sim) {
     const cur = areas[name];
     if (name === "prov") {
-      if (cur?.key === hw) return;
-      const data = await apiGet(`/api/provinces-geo?heatwave=${hw}`);
-      return () => setArea(name, hw, data);
+      if (cur?.key === sim) return;
+      const data = await apiGet(`/api/provinces-geo?sim=${sim}`);
+      return () => setArea(name, sim, data);
     }
     if (name === "grid") {
       const radiusM = state.surfaceKm * 1000;
-      const url = `/api/grid?lat=${state.lat.toFixed(5)}&lon=${state.lon.toFixed(5)}&cell_m=${Math.round(radiusM / 12)}&radius_m=${radiusM}&heatwave=${hw}`;
+      const url = `/api/grid?lat=${state.lat.toFixed(5)}&lon=${state.lon.toFixed(5)}&cell_m=${Math.round(radiusM / 12)}&radius_m=${radiusM}&sim=${sim}`;
       if (cur?.key === url) return;
       const data = await apiGet(url);
       return () => setArea("grid", url, data);
     }
     const view = map.getBounds();
-    if (cur && cur.key === hw && cur.bounds.contains(view)) return;
+    if (cur && cur.key === sim && cur.bounds.contains(view)) return;
     // Görünümden geniş alan alınır; küçük kaydırmalar yeni istek açmaz
     const b = view.pad(0.35);
     const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((v) => v.toFixed(3)).join(",");
-    const data = await apiGet(VIEW_URLS[name](bbox, hw));
+    const data = await apiGet(VIEW_URLS[name](bbox, sim));
     return () => {
-      setArea(name, hw, data);
+      setArea(name, sim, data);
       areas[name].bounds = b;
     };
   }
@@ -506,7 +524,7 @@
     const names = VISIBLE[mode];
     let commits;
     try {
-      commits = await Promise.all(names.map((n) => ensureArea(n, state.heatwave ? 1 : 0)));
+      commits = await Promise.all(names.map((n) => ensureArea(n, state.sim)));
     } catch (err) {
       if (seq === syncSeq) setStatus("Harita verisi yüklenemedi: " + err.message);
       return;
@@ -540,16 +558,24 @@
 
   function renderLegend() {
     const square = meterStep ? `<span class="leg-item"><i class="square"></i>Bir kare ${km(meterStep / 1000)}</span>` : "";
-    const spot = '<span class="leg-item"><i class="dot green"></i>Park, orman</span><span class="leg-item"><i class="dot"></i>Bina, sahil</span>';
+    const spot = word(
+      '<span class="leg-item"><i class="dot green"></i>Park, orman</span><span class="leg-item"><i class="dot"></i>Bina, sahil</span>',
+      '<span class="leg-item"><i class="dot warm"></i>Kapalı mekân</span>'
+    );
     if (mode === "grid") {
       const span = areas.grid ? num(surfaceSpan(areas.grid.data)) : "";
       $("legend").innerHTML = `<span class="leg-title">Seçili noktaya göre</span>
-        <span class="leg-ramp">${span} °C serin<i style="background:linear-gradient(90deg,${SURFACE_RAMP})"></i>${span} °C sıcak</span>${spot}${square}`;
+        <span class="leg-ramp">${span} °C ${word("serin", "soğuk")}<i style="background:linear-gradient(90deg,${SURFACE_RAMP})"></i>${span} °C ${word("sıcak", "ılık")}</span>${spot}${square}`;
       return;
     }
-    const swatch = ([c, label], i) =>
-      `<span class="leg-item"><i${i ? "" : ' class="wide"'} style="background:${i ? c : `linear-gradient(90deg,${COLD},${c})`}"></i>${label}</span>`;
-    $("legend").innerHTML = `<span class="leg-title">Risk</span>${RISK_LEVELS.map(swatch).join("")}${mode === "nb" ? spot + square : ""}`;
+    // Haritada hangi risk varsa onun renkleri açıklanır; ülke genelinde ikisi birden olabilir
+    const data = areas[mode]?.data;
+    const shown = [...(data?.features || []).map((f) => f.properties), ...(data?.points || [])];
+    let kinds = ["cold", "heat"].filter((k) => shown.some((p) => p.risk_level > 0 && p.risk_kind === k));
+    if (!kinds.length) kinds = [shown.length && shown.filter((p) => p.risk_kind === "cold").length * 2 >= shown.length ? "cold" : "heat"];
+    const swatch = ([c, label]) => `<span class="leg-item"><i style="background:${c}"></i>${label}</span>`;
+    const scales = kinds.map((k) => `<span class="leg-title">${k === "cold" ? "Soğuk" : "Sıcak"} riski</span>${RISK_LEVELS[k].map(swatch).join("")}`);
+    $("legend").innerHTML = `<span class="leg-item"><i class="wide" style="background:linear-gradient(90deg,${PALE},${NORMAL})"></i>Normal</span>${scales.join("")}${mode === "nb" ? spot + square : ""}`;
   }
 
   /* ---------- Etiketler: birbirine veya iğnelere değen etiket çizilmez ---------- */
@@ -640,8 +666,8 @@
         if (place(at(lat, lon), 96, 24)) addLabel(lat, lon, "area", `<span>${text}</span><b>${num(t[i])}°</b>`);
       };
       const range = surfaceRange(areas.grid.data);
-      if (meta.center_t - range.min >= 0.5) spotLabel(range.lo, "En serin");
-      if (range.max - meta.center_t >= 0.5) spotLabel(range.hi, "En sıcak");
+      if (meta.center_t - range.min >= 0.5) spotLabel(range.lo, word("En serin", "En soğuk"));
+      if (range.max - meta.center_t >= 0.5) spotLabel(range.hi, word("En sıcak", "En ılık"));
     } else if (mode === "prov" || mode === "dist") {
       const sel = selectedMarker.getLatLng();
       place(at(sel.lat, sel.lng), 18, 18, true);
@@ -675,7 +701,7 @@
     renderMeter(place, at);
   }
 
-  /* ---------- Seçilen nokta: risk + en yakın serin yerler ---------- */
+  /* ---------- Seçilen nokta: risk + en yakın uygun yerler ---------- */
   let userActed = false;
   let querySeq = 0;
 
@@ -720,7 +746,7 @@
       radius_km: state.radiusKm,
       age: state.age,
       factors: state.factors.join(","),
-      heatwave: state.heatwave ? 1 : 0,
+      sim: state.sim,
       limit: 10,
     });
     let res;
@@ -732,10 +758,11 @@
     }
     if (seq !== querySeq) return; // daha yeni bir nokta seçildi
 
+    setKind(res.risk.kind);
     renderRisk(res, lat, lon);
     renderDanger(res);
     renderSpots(res.cooling_spots);
-    renderNeighborhoods(res.cooler_neighborhoods);
+    renderNeighborhoods(res.better_neighborhoods);
     if (syncSeq === drawnSeq) renderLabels(); // iğneler değişti, etiket yerleri yeniden hesaplanır
     await synced;
   }
@@ -757,7 +784,7 @@
   }
 
   function renderRisk({ risk, location: loc, recommendations }, lat, lon) {
-    $("riskCard").className = `risk-card level-${risk.level}`;
+    $("riskCard").className = `risk-card level-${risk.level} ${risk.kind}`;
     $("rcLevel").textContent = risk.level_info.name;
     $("rcTitle").textContent = loc.name;
     $("rcArea").textContent = `${loc.district}, ${loc.province}`;
@@ -766,7 +793,9 @@
     $("rcScore").textContent = num(risk.score, 0);
     $("mTemp").textContent = deg(loc.temp_c);
     $("mHI").textContent = deg(loc.hi_c);
-    $("mRH").textContent = `%${num(loc.rh, 0)}`;
+    // Sıcakta nem, soğukta rüzgâr hissedileni belirler
+    $("mRHLabel").textContent = word("Nem", "Rüzgâr");
+    $("mRH").textContent = word(`%${num(loc.rh, 0)}`, loc.wind_kmh != null ? `${num(loc.wind_kmh, 0)} km/sa` : "—");
     $("mPM25").textContent = loc.pm25 != null ? `${num(loc.pm25)} µg` : "—";
     $("rcMeta").textContent = [`${lat.toFixed(4)}, ${lon.toFixed(4)}`, loc.elev_m != null && `Rakım ${num(loc.elev_m, 0)} m`, loc.source, when(loc.fetched_at)]
       .filter(Boolean)
@@ -789,7 +818,7 @@
   let refuge = null;
 
   function renderDanger({ risk, location: loc, refuge: target }) {
-    const key = `${risk.level}|${loc.name}|${loc.district}`;
+    const key = `${risk.kind}|${risk.level}|${loc.name}|${loc.district}`;
     refuge = target;
     const box = $("dangerAlert");
     if (risk.level < 2 || key === dismissed) {
@@ -797,18 +826,30 @@
       return;
     }
     const urgent = risk.level === 3;
+    const cold = risk.kind === "cold";
     box.classList.toggle("urgent", urgent);
-    $("alTitle").textContent = `${state.heatwave ? "Simülasyon · " : ""}${urgent ? "Tehlikeli sıcak" : "Yüksek sıcak riski"}: ${loc.name}, ${loc.district}. Hissedilen ${deg(loc.hi_c)}`;
-    $("alSos").textContent = urgent
-      ? "Bilinç bulanıklığı, bayılma, nefes darlığı veya terlemenin durması acil durumdur: 112'yi arayın."
-      : "Güneşe çıkmayın, su için; baş dönmesi veya nefes darlığı olursa 112'yi arayın.";
+    box.classList.toggle("cold", cold);
+    const what = cold ? risk.level_info.name : urgent ? "Tehlikeli sıcak" : "Yüksek sıcak riski";
+    $("alTitle").textContent = `${state.sim ? "Simülasyon · " : ""}${what}: ${loc.name}, ${loc.district}. Hissedilen ${deg(loc.hi_c)}`;
+    if (cold) {
+      $("alSos").textContent = urgent
+        ? "Durdurulamayan titreme, uyuşukluk, konuşma bozukluğu veya bilinç bulanıklığı donma belirtisi olabilir: 112'yi arayın."
+        : "Dışarıda az kalın, kat kat giyinin; göğüs ağrısı, nefes darlığı veya uyuşukluk olursa 112'yi arayın.";
+    } else {
+      $("alSos").textContent = urgent
+        ? "Bilinç bulanıklığı, bayılma, nefes darlığı veya terlemenin durması acil durumdur: 112'yi arayın."
+        : "Güneşe çıkmayın, su için; baş dönmesi veya nefes darlığı olursa 112'yi arayın.";
+    }
     $("alRoute").hidden = !target;
     if (target) {
-      const how = target.travel === "walk" ? `yürüyerek yaklaşık ${target.minutes} dk` : `araçla yaklaşık ${target.minutes} dk. Bu sıcakta yürümeyin`;
-      const open = target.open_now ? "Şu an açık." : !target.usable ? "Şu an kapalı olabilir, gitmeden arayın." : target.category === "park" || target.category === "orman" || target.category === "sahil" ? "" : "Çalışma saati kayıtlı değil, gitmeden arayın.";
-      $("alHow").innerHTML = `En yakın uygun serin yer <b>${esc(target.name)}</b> (${esc(category(target.category).label.toLocaleLowerCase("tr"))}): ${km(target.distance_km)} ${compass(DIR_AT, target.bearing)}, ${how}. ${open}`;
+      const how = target.travel === "walk" ? `yürüyerek yaklaşık ${target.minutes} dk` : `araçla yaklaşık ${target.minutes} dk. Bu ${word("sıcakta", "soğukta")} yürümeyin`;
+      const open = target.open_now ? "Şu an açık." : !target.usable ? "Şu an kapalı olabilir, gitmeden arayın." : INDOOR.has(target.category) ? "Çalışma saati kayıtlı değil, gitmeden arayın." : "";
+      // Soğukta asıl öneri evde kalmaktır; mekân, evi ısınmayan veya dışarıda kalan içindir
+      $("alHow").innerHTML = `${cold ? "Eviniz sıcaksa çıkmayın. Isınacak en yakın kapalı yer" : "En yakın uygun serin yer"} <b>${esc(target.name)}</b> (${esc(category(target.category).label.toLocaleLowerCase("tr"))}): ${km(target.distance_km)} ${compass(DIR_AT, target.bearing)}, ${how}. ${open}`;
     } else {
-      $("alHow").textContent = "Yakında kayıtlı serin mekân yok. Binanın en serin, gölgeli odasında kalın; bileklerinizi ve ensenizi ıslatın.";
+      $("alHow").textContent = cold
+        ? "Yakında kayıtlı kapalı mekân yok. Evde tek bir odayı ısıtıp orada kalın, kapı ve pencere aralıklarını kapatın; sobalı odayı ara ara havalandırın."
+        : "Yakında kayıtlı serin mekân yok. Binanın en serin, gölgeli odasında kalın; bileklerinizi ve ensenizi ıslatın.";
     }
     box.hidden = false;
     box.dataset.key = key;
@@ -854,7 +895,7 @@
       esc(category(s.category).label) + (s.ac_available ? " · Klimalı" : ""),
       where && esc(where),
       s.distance_km != null && `${km(s.distance_km)} uzakta`,
-      `Yaklaşık ${cooler(s.cool_bonus_c)}`,
+      kind === "heat" && `Yaklaşık ${cooler(s.cool_bonus_c)}`,
       esc(hours(s.open_hours)),
       s.note && esc(s.note),
     ]
@@ -876,12 +917,12 @@
       spotLayer.addLayer(marker);
     });
 
-    renderList($("spotsList"), spots, 'Yakında kayıtlı serin mekân yok. Yarıçapı büyütün veya "+ Ekle" sekmesinden ekleyin.', (s) => {
+    renderList($("spotsList"), spots, `Yakında kayıtlı ${word("serin", "kapalı")} mekân yok. Yarıçapı büyütün veya "+ Ekle" sekmesinden ekleyin.`, (s) => {
       const cat = category(s.category);
       return `<span class="si-icon">${cat.icon}</span>
         <span class="si-name">${esc(s.name)}</span>
-        <span class="si-diff">${num(s.temp_diff)} °C</span>
-        <span class="si-meta">${km(s.distance_km)} · ${esc(cat.label)} · ${esc(hours(s.open_hours))}${s.note ? `<br>${esc(s.note)}` : ""}</span>`;
+        <span class="si-diff">${s.temp_diff != null ? `${num(s.temp_diff)} °C` : ""}</span>
+        <span class="si-meta">${km(s.distance_km)} · ${esc(cat.label)} · ${esc(hours(s.open_hours))}${s.note && kind === "heat" ? `<br>${esc(s.note)}` : ""}</span>`;
     });
   }
 
@@ -889,10 +930,10 @@
     renderList(
       $("nbsList"),
       nbs,
-      "Bu yarıçapta belirgin biçimde daha serin mahalle yok. Yarıçapı büyütmeyi deneyin.",
+      `Bu yarıçapta belirgin biçimde daha ${word("serin", "ılık")} mahalle yok. Yarıçapı büyütmeyi deneyin.`,
       (n) => `<span class="si-icon">${AREA_ICON}</span>
         <span class="si-name">${esc(n.name)}, ${esc(n.district)}</span>
-        <span class="si-diff">${num(n.temp_diff)} °C</span>
+        <span class="si-diff">${n.temp_diff > 0 ? "+" : ""}${num(n.temp_diff)} °C</span>
         <span class="si-meta">${km(n.distance_km)} · Rakım ${num(n.elev_m, 0)} m<br>${esc(n.reason)}</span>`
     );
   }
@@ -932,7 +973,7 @@
     closeRoute();
     el?.classList.add("on");
     spotMarkers.get(target)?.getElement()?.firstElementChild.classList.add("on");
-    showRoute(target, travel || (target.distance_km > (state.factors.includes("mob") ? 0.4 : 1.2) ? "car" : "walk"));
+    showRoute(target, travel || (target.distance_km > (state.factors.includes("mob") ? 0.4 : word(1.2, 0.8)) ? "car" : "walk"));
     const phone = matchMedia("(max-width: 760px)").matches;
     (phone ? $("map") : $("routePanel")).scrollIntoView({ behavior: "smooth", block: phone ? "start" : "nearest" });
   }
@@ -1014,7 +1055,8 @@
     $("rtSteps").replaceChildren(
       ...describeSteps(route.legs[0].steps, target.name).map((text) => Object.assign(document.createElement("li"), { textContent: text }))
     );
-    const tooFar = travel === "walk" && minutes > 25 && !$("riskCard").matches(".level-0, .level-1");
+    const tooFar = travel === "walk" && minutes > word(25, 15) && !$("riskCard").matches(".level-0, .level-1");
+    $("rtWarn").textContent = `Bu ${word("sıcakta", "soğukta")} bu kadar yürümek tehlikeli olabilir. Araçla gitmeyi seçin veya bir yakınınızdan yardım isteyin.`;
     $("rtWarn").hidden = !tooFar;
     drawRoute(target, path);
     moveMap(() => map.fitBounds(L.latLngBounds([from, to, ...path]), { padding: [50, 50], maxZoom: 16 }));
@@ -1123,7 +1165,7 @@
   bindControl("gridToggle", "gridOn", (el) => el.checked, syncLayers);
   bindControl("meterToggle", "meterOn", (el) => el.checked, syncLayers);
   bindControl("gridSizeSelect", "surfaceKm", (el) => parseFloat(el.value), syncLayers);
-  bindControl("heatwaveToggle", "heatwave", (el) => el.checked, () => {
+  bindControl("simSelect", "sim", (el) => el.value, () => {
     syncLayers();
     refreshQuery();
   });
@@ -1243,7 +1285,7 @@
       updateStats(await apiGet("/api/stats"));
       await refreshQuery();
       selectTab("spots");
-      setStatus("Yeni serin nokta kaydedildi.");
+      setStatus("Yeni mekân kaydedildi.");
     } catch (err) {
       setStatus("Nokta kaydedilemedi: " + err.message);
     }

@@ -89,7 +89,7 @@
     );
   }
 
-  SerinMotor.request("/api/provinces?heatwave=0").then(
+  SerinMotor.request("/api/provinces").then(
     (res) => {
       provinces = res.provinces;
       for (const p of provinces) {
@@ -103,7 +103,13 @@
       const sorted = [...provinces].sort((a, b) => a.temp_c - b.temp_c);
       const [cold, hot] = [sorted[0], sorted.at(-1)];
       const time = new Date(hot.fetched_at).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
-      summary = `En sıcak ${hot.name} ${deg(hot.temp_c)}, en serin ${cold.name} ${deg(cold.temp_c)} (saat ${time})`;
+      summary = `En sıcak ${hot.name} ${deg(hot.temp_c)}, en soğuk ${cold.name} ${deg(cold.temp_c)} (saat ${time})`;
+      // İl riskleri KOAH'lı bir yetişkine göre hesaplanır
+      const alerts = [["cold", "soğuk"], ["heat", "sıcak"]]
+        .map(([kind, name]) => [provinces.filter((p) => p.risk_kind === kind && p.risk_level >= 2).length, name])
+        .filter(([n]) => n)
+        .map(([n, name]) => `${n} ilde yüksek ${name} riski`);
+      if (alerts.length) summary += `. KOAH hastaları için ${alerts.join(", ")}`;
       $("now").textContent = summary;
       drawTemps();
       new ResizeObserver(drawTemps).observe(svg);

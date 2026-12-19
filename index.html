@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#1e3a2d" />
-  <title>Serin Nokta TR · Sıcakta en yakın serin yer</title>
-  <meta name="description" content="Bulunduğunuz yerin sıcak riskini ve en yakın park, kütüphane, sahil gibi serin yerleri gösteren ücretsiz Türkiye haritası. KOAH, kalp hastaları ve 65 yaş üstü için." />
+  <title>Serin Nokta TR · Sıcakta serin, soğukta sıcak en yakın yer</title>
+  <meta name="description" content="Bulunduğunuz yerin sıcak ve soğuk riskini, sıcakta en yakın serin yerleri, soğukta ısınabileceğiniz kapalı mekânları gösteren ücretsiz Türkiye haritası. KOAH, kalp hastaları ve 65 yaş üstü için." />
   <meta property="og:title" content="Serin Nokta TR" />
-  <meta property="og:description" content="Sıcak riskiniz ve en yakın serin yerler. 81 il, ücretsiz." />
+  <meta property="og:description" content="Sıcak ve soğuk riskiniz, gidebileceğiniz en yakın yer. 81 il, ücretsiz." />
   <meta property="og:locale" content="tr_TR" />
   <link rel="icon" href="icon.png" />
-  <link rel="stylesheet" href="site.css" />
-  <script defer src="motor.js"></script>
-  <script defer src="site.js"></script>
+  <link rel="stylesheet" href="site.css?v=d687bc47" />
+  <script defer src="motor.js?v=d687bc47"></script>
+  <script defer src="site.js?v=d687bc47"></script>
 </head>
 <body>
   <a class="skip" href="#icerik">İçeriğe geç</a>
@@ -29,8 +29,8 @@
     <main id="icerik">
       <section class="intro wrap">
         <div>
-          <h1>Sıcak bastırınca en yakın serin yeri bulun</h1>
-          <p class="lead">Bulunduğunuz yerin sıcak riskini yaşınıza ve hastalıklarınıza göre hesaplar, yakındaki park, kütüphane ve sahillere yol tarifi verir. Ücretsizdir, üyelik istemez.</p>
+          <h1>Sıcakta serin, soğukta sıcak en yakın yeri bulun</h1>
+          <p class="lead">Bulunduğunuz yerin sıcak ve soğuk riskini yaşınıza ve hastalıklarınıza göre hesaplar. Sıcakta park, kütüphane ve sahillere, soğukta ısınabileceğiniz kapalı mekânlara yol tarifi verir. Ücretsizdir, üyelik istemez.</p>
         </div>
         <form class="finder" id="finder">
           <button class="big" type="button" id="useLocation">
@@ -63,14 +63,14 @@
 
   <section class="how" id="nasil">
     <div class="wrap">
-      <h2>Tehlikeli sıcakta nereye, nasıl gideceğinizi söyler</h2>
+      <h2>Tehlikeli havada nereye, nasıl gideceğinizi söyler</h2>
       <figure class="shot">
-        <img src="ekran.jpg" width="1280" height="800" loading="lazy" alt="Haritada sıcak uyarısı: en yakın serin yer, uzaklığı ve yürüyüş rotası gösteriliyor" />
-        <figcaption>Sıcak dalgası simülasyonundan bir ekran. Haritada siz de açıp deneyebilirsiniz.</figcaption>
+        <img src="ekran.jpg?v=d687bc47" width="1280" height="800" loading="lazy" alt="Haritada soğuk uyarısı: ısınılabilecek en yakın kapalı yer, uzaklığı ve rotası gösteriliyor" />
+        <figcaption>Soğuk dalgası simülasyonundan bir ekran. Haritada sıcak ve soğuk dalgasını siz de deneyebilirsiniz.</figcaption>
       </figure>
       <ul class="points">
-        <li><h3>Size göre risk</h3><p>Yaş, KOAH, kalp hastalığı, gebelik, kullanılan ilaçlar ve evde klima olup olmaması hesaba girer.</p></li>
-        <li><h3>Açık olan yeri seçer</h3><p>Çalışma saatine bakar, kapalı ve serin binaları öne alır. Uzaksa yürümek yerine araç önerir.</p></li>
+        <li><h3>Size göre risk</h3><p>Yaş, KOAH, kalp hastalığı, gebelik, kullanılan ilaçlar, evde klima olmaması veya evin ısınmaması hesaba girer.</p></li>
+        <li><h3>Açık olan yeri seçer</h3><p>Çalışma saatine bakar. Sıcakta serin binaları öne alır, soğukta yalnızca kapalı mekân gösterir. Uzaksa araç önerir.</p></li>
         <li><h3>Adım adım tarif</h3><p>Rotayı haritada çizer, dönüşleri Türkçe yazar ve tahmini süreyi verir.</p></li>
       </ul>
     </div>
@@ -81,8 +81,19 @@
       <a class="call" href="tel:112">112</a>
       <div>
         <h2 id="sosTitle">Bu belirtilerde beklemeyin, 112'yi arayın</h2>
-        <p>Bilinç bulanıklığı, bayılma, nefes darlığı, nöbet veya sıcakta terlemenin durması sıcak çarpması olabilir.</p>
-        <p>Ambulansı beklerken kişiyi gölgeye alın, giysilerini gevşetin, cildini ıslatıp yelleyin. Bilinci yerinde değilse ağzından hiçbir şey vermeyin.</p>
+        <div class="sos-two">
+          <div>
+            <h3>Sıcakta</h3>
+            <p>Bilinç bulanıklığı, bayılma, nefes darlığı, nöbet veya terlemenin durması sıcak çarpması olabilir.</p>
+            <p>Ambulansı beklerken kişiyi gölgeye alın, giysilerini gevşetin, cildini ıslatıp yelleyin.</p>
+          </div>
+          <div>
+            <h3>Soğukta</h3>
+            <p>Durdurulamayan titreme, uyuşukluk, konuşma bozukluğu veya bilinç bulanıklığı vücut ısısının düştüğünü gösterebilir.</p>
+            <p>Ambulansı beklerken kişiyi kapalı yere alın, ıslak giysilerini çıkarın, battaniyeye sarın. Ovmayın, sıcak suya sokmayın.</p>
+          </div>
+        </div>
+        <p>Bilinci yerinde değilse ağzından hiçbir şey vermeyin. Sobalı veya şofbenli evde baş ağrısı, bulantı ve baş dönmesi karbonmonoksit belirtisi olabilir: hemen temiz havaya çıkıp 112'yi arayın.</p>
       </div>
     </div>
   </section>
@@ -91,16 +102,17 @@
     <div class="wrap">
       <div class="method-text">
         <h2>Hesap yöntemi</h2>
-        <p>İl ve ilçe havası Open-Meteo'dan canlı gelir. Mahalle sıcaklığı buna aşağıdaki etkiler eklenerek tahmin edilir, hissedilen sıcaklık NOAA ısı indeksiyle bulunur.</p>
+        <p>İl ve ilçe havası Open-Meteo'dan canlı gelir. Mahalle sıcaklığı buna aşağıdaki etkiler eklenerek tahmin edilir, hissedilen sıcaklık sıcakta nemden (NOAA ısı indeksi), soğukta rüzgârdan (rüzgâr soğutması formülü) bulunur.</p>
         <p><strong>Sonuçlar ölçüm değil, tahmindir.</strong> Mekânların çoğunda çalışma saati kayıtlı değildir; gitmeden aramanız iyi olur. Bu site tıbbi tanı veya tedavi yerine geçmez.</p>
       </div>
       <table>
         <caption class="sr">Mahalle sıcaklığını ve riski değiştiren etkiler</caption>
         <tbody>
-          <tr><th scope="row">Rakım</th><td>Her 100 m yükseldikçe 0,65 °C serin</td></tr>
-          <tr><th scope="row">Deniz</th><td>Kıyıda en çok 2,2 °C serin, etkisi içeriye doğru azalır</td></tr>
+          <tr><th scope="row">Rakım</th><td>Her 100 m yükseldikçe 0,65 °C soğur</td></tr>
+          <tr><th scope="row">Deniz</th><td>Sıcak havada kıyıyı en çok 2,2 °C serinletir, etkisi içeriye doğru azalır</td></tr>
           <tr><th scope="row">Betonlaşma</th><td>Yoğun yapılı yerde 1 °C'ye kadar sıcak</td></tr>
-          <tr><th scope="row">Park ve orman</th><td>Çevresini birkaç yüz metreye kadar serinletir</td></tr>
+          <tr><th scope="row">Park ve orman</th><td>Sıcak havada çevresini birkaç yüz metreye kadar serinletir</td></tr>
+          <tr><th scope="row">Rüzgâr</th><td>10 °C ve altında hissedilen sıcaklığı düşürür</td></tr>
           <tr><th scope="row">Hava kirliliği</th><td>PM2,5, ozon ve azot dioksit riski artırır; KOAH ve kalp hastasında daha çok</td></tr>
         </tbody>
       </table>
@@ -114,7 +126,7 @@
         <div><dt>il</dt><dd>81</dd></div>
         <div><dt>ilçe</dt><dd>973</dd></div>
         <div><dt>mahalle ve köy</dt><dd>57.243</dd></div>
-        <div><dt>serin mekân</dt><dd>10.797</dd></div>
+        <div><dt>mekân</dt><dd>10.797</dd></div>
       </dl>
       <p>Yer adları, sınırlar ve mekânlar <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcılarının verisidir. Her yer haritalanmış değildir; bazı mahalleler yalnızca nokta olarak görünür.</p>
       <a class="cta" href="harita.html">Haritayı aç</a>
@@ -126,6 +138,7 @@
       <h2>Gizlilik</h2>
       <p>Konumunuz ve sağlık profiliniz bu cihazda kalır; site bunları toplamaz. Yol tarifi isterseniz başlangıç ve varış noktanız OpenStreetMap rota sunucusuna gider. Harita görüntüleri OpenStreetMap'ten, hava bilgisi Open-Meteo'dan yüklenir.</p>
       <p>Hava: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0) · Harita: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcıları (ODbL) · Rota: OSRM, FOSSGIS</p>
+      <p>Sürüm 2.0</p>
     </div>
   </footer>
 </body>

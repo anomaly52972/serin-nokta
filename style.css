@@ -74,20 +74,11 @@ h2 { font-size: 15px; font-weight: 700; line-height: 1.3; }
 .btn:disabled { opacity: 0.65; cursor: progress; }
 .btn.full { width: 100%; }
 
-.toggle-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px 14px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.toggle-chip:hover { border-color: var(--warm); }
-.toggle-chip:has(input:checked) { background: #fdeee0; border-color: #e5a873; color: #7c3400; }
-.toggle-chip input { accent-color: var(--warm); margin: 0; }
+#simSelect { width: auto; border-color: var(--line); font-weight: 600; cursor: pointer; }
+#simSelect:hover { border-color: var(--accent); }
+/* Simülasyon açıkken gözden kaçmasın */
+#simSelect:has([value="heat"]:checked) { background: #fdeee0; border-color: #e5a873; color: #7c3400; }
+#simSelect:has([value="cold"]:checked) { background: #e0eaf5; border-color: #7fa5cf; color: #1f3f6b; }
 
 /* ---------- Tehlike uyarısı ---------- */
 .alert {
@@ -102,8 +93,11 @@ h2 { font-size: 15px; font-weight: 700; line-height: 1.3; }
   border-bottom: 3px solid var(--al);
 }
 .alert.urgent { --al: var(--lvl-3); background: var(--lvl-3); border-color: #7e2219; color: #fff; }
+.alert.cold { --al: #3f76b5; background: #dfe9f5; }
+.alert.cold.urgent { --al: #3b3a8f; background: #3b3a8f; border-color: #25245f; }
 .al-icon { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alert:not(.urgent) .al-icon { color: #9a4c17; }
+.alert.cold:not(.urgent) .al-icon { color: #2b5b93; }
 .al-text strong { font-size: 16px; }
 .al-text p { margin-top: 2px; }
 .al-actions { display: flex; gap: 8px; }
@@ -232,6 +226,7 @@ select, input[type=text], input[type=number] {
 .leg-ramp { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .leg-ramp i { width: 120px; height: 12px; border-radius: 6px; }
 .leg-item i.dot.green { background: #5c8a58; }
+.leg-item i.dot.warm { background: var(--warm); }
 .leg-item i.wide { width: 26px; }
 .leg-item i.square { border-radius: 0; border-color: rgba(38, 48, 42, 0.5); }
 .status-line { color: var(--muted); }
@@ -272,8 +267,9 @@ select, input[type=text], input[type=number] {
   color: #fff;
   box-shadow: 0 1px 4px rgba(38, 48, 42, 0.4);
 }
+#map.cold .spot-pin { background: var(--warm); }
 .spot-pin svg { width: 16px; height: 16px; }
-.leaflet-marker-icon:hover .spot-pin, .spot-pin.on { background: var(--ink); }
+#map .leaflet-marker-icon:hover .spot-pin, #map .spot-pin.on { background: var(--ink); }
 /* Uzak görünümde büyük iğneler üst üste binmesin */
 #map[data-mode="dist"] .spot-pin, #map[data-mode="prov"] .spot-pin { width: 12px; height: 12px; margin: 8px; }
 #map[data-mode="dist"] .spot-pin svg, #map[data-mode="prov"] .spot-pin svg { display: none; }
@@ -289,6 +285,9 @@ select, input[type=text], input[type=number] {
 .risk-card.level-1 { --lvl: var(--lvl-1); --tint: #faf2da; }
 .risk-card.level-2 { --lvl: var(--lvl-2); --tint: #f8e8da; }
 .risk-card.level-3 { --lvl: var(--lvl-3); --tint: #f5dfdb; }
+.risk-card.cold.level-1 { --lvl: #8db4d9; --tint: #e6eff8; }
+.risk-card.cold.level-2 { --lvl: #3f76b5; --tint: #dae7f4; }
+.risk-card.cold.level-3 { --lvl: #3b3a8f; --tint: #e0dff2; }
 
 .rc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .rc-place { min-width: 0; }
@@ -409,7 +408,7 @@ select, input[type=text], input[type=number] {
   .subtitle { display: none; }
   .topbar-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .topbar-actions .btn { padding-inline: 8px; }
-  .toggle-chip { grid-column: 1 / -1; justify-content: center; }
+  #simSelect { grid-column: 1 / -1; width: 100%; }
   .alert { grid-template-columns: auto minmax(0, 1fr); align-items: start; padding: 10px 12px; }
   .al-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; margin-top: 6px; }
   .al-icon { width: 28px; height: 28px; }

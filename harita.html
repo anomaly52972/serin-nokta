@@ -4,26 +4,27 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#3d6b4f" />
-  <title>Serin Nokta TR · Sıcak Riski ve Serin Bölge Haritası</title>
+  <title>Serin Nokta TR · Sıcak ve Soğuk Riski Haritası</title>
   <link rel="icon" href="icon.png" />
   <link rel="preconnect" href="https://tile.openstreetmap.org" />
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=d687bc47" />
   <script defer src="vendor/leaflet/leaflet.js"></script>
-  <script defer src="motor.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="motor.js?v=d687bc47"></script>
+  <script defer src="app.js?v=d687bc47"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <h1><a href="./">Serin Nokta TR</a></h1>
-      <p class="subtitle">Sıcak riskiniz ve en yakın serin yerler</p>
+      <p class="subtitle">Sıcakta serin, soğukta sıcak en yakın yer</p>
     </div>
     <div class="topbar-actions">
-      <label class="toggle-chip" title="Ülke genelinde aşırı sıcak bir yaz gününü canlandırır; gerçek hava değildir">
-        <input type="checkbox" id="heatwaveToggle" />
-        <span>Sıcak dalgası simülasyonu</span>
-      </label>
+      <select id="simSelect" aria-label="Hava kaynağı" title="Simülasyon, ülke genelinde aşırı sıcak veya soğuk bir günü canlandırır; gerçek hava değildir">
+        <option value="">Canlı hava</option>
+        <option value="heat">Simülasyon: sıcak dalgası</option>
+        <option value="cold">Simülasyon: soğuk dalgası</option>
+      </select>
       <button id="btnLit" class="btn" type="button">Bilimsel Kanıtlar</button>
       <button id="btnRefresh" class="btn primary" type="button">Canlı Veri Güncelle</button>
     </div>
@@ -62,7 +63,7 @@
     </section>
 
     <!-- Risk Kartı & Serin Noktalar -->
-    <aside class="panel right" aria-label="Risk ve serin yerler">
+    <aside class="panel right" aria-label="Risk ve yakındaki uygun yerler">
       <div id="riskCard" class="risk-card level-0">
         <div class="rc-top">
           <div class="rc-place">
@@ -76,7 +77,7 @@
         <div class="metrics">
           <div><span>Sıcaklık</span><b id="mTemp">—</b></div>
           <div><span>Hissedilen</span><b id="mHI">—</b></div>
-          <div><span>Nem</span><b id="mRH">—</b></div>
+          <div><span id="mRHLabel">Nem</span><b id="mRH">—</b></div>
           <div><span>PM2,5</span><b id="mPM25">—</b></div>
         </div>
         <ul class="recs" id="rcRecs"></ul>
@@ -94,13 +95,13 @@
           <button id="rtCar" type="button" aria-pressed="false">Araçla</button>
         </div>
         <p class="rt-summary" id="rtSummary" role="status"></p>
-        <p class="rt-warn" id="rtWarn" hidden>Bu sıcakta bu kadar yürümek tehlikeli olabilir. Araçla gitmeyi seçin veya bir yakınınızdan yardım isteyin.</p>
+        <p class="rt-warn" id="rtWarn" hidden></p>
         <ol class="rt-steps" id="rtSteps"></ol>
         <p class="hint"><a id="rtMaps" target="_blank" rel="noopener noreferrer">Google Haritalar'da aç</a> · Rota: OpenStreetMap, OSRM</p>
       </section>
 
       <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="spots" type="button" role="tab" aria-selected="true">Serin mekânlar</button>
+        <button class="tab active" id="tabSpots" data-tab="spots" type="button" role="tab" aria-selected="true">Serin mekânlar</button>
         <button class="tab" data-tab="nbs" type="button" role="tab" aria-selected="false">Mahalleler</button>
         <button class="tab" data-tab="add" type="button" role="tab" aria-selected="false">+ Ekle</button>
       </div>
@@ -207,8 +208,9 @@
           <div><dt>İl</dt><dd id="stProv">—</dd></div>
           <div><dt>İlçe</dt><dd id="stDist">—</dd></div>
           <div><dt>Mahalle</dt><dd id="stNb">—</dd></div>
-          <div><dt>Serin mekân</dt><dd id="stSpot">—</dd></div>
+          <div><dt>Mekân</dt><dd id="stSpot">—</dd></div>
         </dl>
+        <p class="hint">Sürüm 2.0</p>
       </section>
     </aside>
   </main>
@@ -216,12 +218,12 @@
   <!-- Bilimsel Kanıtlar -->
   <dialog id="litModal" class="modal" aria-labelledby="litTitle">
     <div class="modal-head">
-      <h2 id="litTitle">Avrupa Sıcak Ölümleri ve KOAH / Hava Kirliliği Literatürü</h2>
+      <h2 id="litTitle">Sıcak, Soğuk ve Hava Kirliliğinin Sağlığa Etkisi</h2>
       <button id="closeLit" class="btn" type="button">Kapat</button>
     </div>
     <div class="modal-body">
       <p class="callout">
-        Avrupa'da <b>2022 yazında ~61.672</b> ve <b>2023 yazında ~47.690</b> sıcak kaynaklı ölüm tahmin edildi (<i>Nature Medicine</i>). En yüksek risk grubunu <b>65+ yaş, KOAH/solunum ve kalp-damar hastaları</b> oluşturuyor. Erken uyarı ve serin nokta yönlendirmeleri bu riski anlamlı ölçüde azaltıyor.
+        Avrupa'da <b>2022 yazında ~61.672</b> ve <b>2023 yazında ~47.690</b> sıcak kaynaklı ölüm tahmin edildi (<i>Nature Medicine</i>). En yüksek risk grubunu <b>65+ yaş, KOAH/solunum ve kalp-damar hastaları</b> oluşturuyor. Soğuk daha da çok can alıyor: 854 Avrupa kentinde yılda <b>~203.620</b> ölüm soğukla, <b>~20.173</b> ölüm sıcakla ilişkilendirildi (<i>The Lancet Planetary Health</i>, 2023).
       </p>
       <div id="litList" class="lit-list"></div>
       <p class="hint">Bu uygulama bilgilendirme ve önleyici planlama amaçlıdır; tıbbi tanı veya tedavi yerine geçmez.</p>
