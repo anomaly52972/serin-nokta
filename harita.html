@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#3d6b4f" />
+  <title>Serin Nokta TR · Sıcak Riski ve Serin Bölge Haritası</title>
+  <link rel="icon" href="icon.png" />
+  <link rel="preconnect" href="https://tile.openstreetmap.org" />
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+  <script defer src="vendor/leaflet/leaflet.js"></script>
+  <script defer src="motor.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1><a href="./">Serin Nokta TR</a></h1>
+      <p class="subtitle">Sıcak riskiniz ve en yakın serin yerler</p>
+    </div>
+    <div class="topbar-actions">
+      <label class="toggle-chip" title="Ülke genelinde aşırı sıcak bir yaz gününü canlandırır; gerçek hava değildir">
+        <input type="checkbox" id="heatwaveToggle" />
+        <span>Sıcak dalgası simülasyonu</span>
+      </label>
+      <button id="btnLit" class="btn" type="button">Bilimsel Kanıtlar</button>
+      <button id="btnRefresh" class="btn primary" type="button">Canlı Veri Güncelle</button>
+    </div>
+  </header>
+
+  <section class="alert" id="dangerAlert" role="alert" hidden>
+    <svg class="al-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20.5h20z"/><path d="M12 10v4.5M12 17.4v.1"/></svg>
+    <div class="al-text">
+      <strong id="alTitle"></strong>
+      <p id="alHow"></p>
+      <p id="alSos"></p>
+    </div>
+    <div class="al-actions">
+      <button id="alRoute" class="btn" type="button">Yol tarifi</button>
+      <button id="alClose" class="btn" type="button">Kapat</button>
+    </div>
+  </section>
+
+  <main class="layout">
+    <!-- Harita -->
+    <section class="map-col" aria-label="Harita">
+      <div class="map-head">
+        <select id="provSelect" aria-label="İl"><option value="" disabled selected>İl seçin</option></select>
+        <select id="distSelect" aria-label="İlçe" disabled><option value="">İlçe seçin</option></select>
+        <button id="btnTurkey" class="btn" type="button">Tüm Türkiye</button>
+      </div>
+      <div class="map-wrap">
+        <div id="map"></div>
+        <div class="map-progress" id="mapProgress" aria-hidden="true"></div>
+      </div>
+      <!-- Lejant haritanın üstünde değil altında: içeriği hiçbir genişlikte kapatmaz -->
+      <div class="map-foot">
+        <div class="legend" id="legend"></div>
+        <p class="status-line" id="statusMsg" role="status">Harita yükleniyor…</p>
+      </div>
+    </section>
+
+    <!-- Risk Kartı & Serin Noktalar -->
+    <aside class="panel right" aria-label="Risk ve serin yerler">
+      <div id="riskCard" class="risk-card level-0">
+        <div class="rc-top">
+          <div class="rc-place">
+            <div class="rc-label" id="rcLevel">Normal</div>
+            <h2 id="rcTitle">Yükleniyor…</h2>
+            <p class="rc-area" id="rcArea"></p>
+          </div>
+          <div class="rc-score"><b id="rcScore">—</b><span>/100</span></div>
+        </div>
+        <div class="rc-scale" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="metrics">
+          <div><span>Sıcaklık</span><b id="mTemp">—</b></div>
+          <div><span>Hissedilen</span><b id="mHI">—</b></div>
+          <div><span>Nem</span><b id="mRH">—</b></div>
+          <div><span>PM2,5</span><b id="mPM25">—</b></div>
+        </div>
+        <ul class="recs" id="rcRecs"></ul>
+        <button class="recs-more" id="recsMore" type="button" hidden></button>
+        <div class="rc-meta" id="rcMeta">Haritada bir noktaya tıklayın</div>
+      </div>
+
+      <section class="route" id="routePanel" aria-label="Yol tarifi" hidden>
+        <div class="rt-head">
+          <h2 id="rtTitle"></h2>
+          <button id="rtClose" class="btn" type="button">Kapat</button>
+        </div>
+        <div class="rt-modes">
+          <button id="rtWalk" type="button" aria-pressed="true">Yürüyerek</button>
+          <button id="rtCar" type="button" aria-pressed="false">Araçla</button>
+        </div>
+        <p class="rt-summary" id="rtSummary" role="status"></p>
+        <p class="rt-warn" id="rtWarn" hidden>Bu sıcakta bu kadar yürümek tehlikeli olabilir. Araçla gitmeyi seçin veya bir yakınınızdan yardım isteyin.</p>
+        <ol class="rt-steps" id="rtSteps"></ol>
+        <p class="hint"><a id="rtMaps" target="_blank" rel="noopener noreferrer">Google Haritalar'da aç</a> · Rota: OpenStreetMap, OSRM</p>
+      </section>
+
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="spots" type="button" role="tab" aria-selected="true">Serin mekânlar</button>
+        <button class="tab" data-tab="nbs" type="button" role="tab" aria-selected="false">Mahalleler</button>
+        <button class="tab" data-tab="add" type="button" role="tab" aria-selected="false">+ Ekle</button>
+      </div>
+
+      <div id="tab-spots" class="tab-pane active" role="tabpanel">
+        <div id="spotsList" class="result-list"></div>
+      </div>
+
+      <div id="tab-nbs" class="tab-pane" role="tabpanel">
+        <div id="nbsList" class="result-list"></div>
+      </div>
+
+      <div id="tab-add" class="tab-pane" role="tabpanel">
+        <form id="addSpotForm" class="add-form">
+          <p class="hint">Yeni nokta, haritada son seçtiğiniz konuma eklenir ve yalnızca bu cihazda saklanır: <b id="spCoord">—</b></p>
+          <label class="field"><span>Nokta adı</span>
+            <input type="text" id="spName" placeholder="Örn. Karşıyaka Halk Kütüphanesi" required />
+          </label>
+          <div class="row2">
+            <label class="field"><span>Tür</span>
+              <select id="spCat">
+                <option value="park">Park / Koruluk</option>
+                <option value="orman">Orman / Mesire</option>
+                <option value="sahil">Sahil / Esinti</option>
+                <option value="kutuphane">Kütüphane</option>
+                <option value="kamu">Kültür / kamu binası</option>
+                <option value="avm">Alışveriş merkezi</option>
+              </select>
+            </label>
+            <label class="field"><span>Serinlik farkı (°C)</span>
+              <input type="number" id="spBonus" step="0.5" min="0.5" max="12" value="3.0" />
+            </label>
+          </div>
+          <label class="field"><span>Açık saatler</span>
+            <input type="text" id="spHours" value="08:30-20:00" />
+          </label>
+          <label class="field"><span>Kısa not</span>
+            <input type="text" id="spNote" placeholder="Örn. ücretsiz giriş, çeşme var" />
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="spAC" />
+            <span>Klima mevcut</span>
+          </label>
+          <button type="submit" class="btn primary full">Noktayı Kaydet</button>
+        </form>
+      </div>
+    </aside>
+
+    <!-- Konum, katman ve sağlık profili -->
+    <aside class="panel left" aria-label="Konum ve sağlık profili">
+      <section class="sec">
+        <div class="sec-head">
+          <h2>Konum ve katman</h2>
+          <span class="badge" id="zoomBadge">İl</span>
+        </div>
+        <button id="btnLocate" class="btn full" type="button">Konumumu Bul</button>
+        <div class="ctl-row">
+          <label for="radiusSelect">Arama yarıçapı</label>
+          <select id="radiusSelect">
+            <option value="5">5 km</option>
+            <option value="10">10 km</option>
+            <option value="15" selected>15 km</option>
+            <option value="25">25 km</option>
+            <option value="40">40 km</option>
+          </select>
+        </div>
+        <div class="ctl-row">
+          <label class="chk">
+            <input type="checkbox" id="gridToggle" checked />
+            <span>Sıcaklık yüzeyi</span>
+          </label>
+          <select id="gridSizeSelect" aria-label="Sıcaklık yüzeyinin yarıçapı">
+            <option value="1">1 km</option>
+            <option value="2" selected>2 km</option>
+            <option value="4">4 km</option>
+          </select>
+        </div>
+        <label class="chk solo">
+          <input type="checkbox" id="meterToggle" checked />
+          <span>Mesafe ızgarası</span>
+        </label>
+        <p class="hint" id="layerHint">Yüzey yakın görünümde açılır; rakım, yapılaşma, kıyı ve yeşil alanlardan hesaplanan bir tahmindir, ölçüm değildir.</p>
+      </section>
+
+      <section class="sec">
+        <h2>Sağlık profiliniz</h2>
+        <label class="field">
+          <span>Yaş grubu</span>
+          <select id="ageSelect">
+            <option value="0-4">0–4 yaş (bebek/küçük çocuk)</option>
+            <option value="5-17">5–17 yaş</option>
+            <option value="18-64">18–64 yaş</option>
+            <option value="65-74" selected>65–74 yaş</option>
+            <option value="75+">75+ yaş</option>
+          </select>
+        </label>
+        <div class="checks" id="factorChecks"></div>
+        <p class="hint">Profiliniz ve seçtiğiniz nokta bu cihazda tutulur. Hava için Open-Meteo'ya yalnızca il ve ilçe merkezlerinin koordinatları gönderilir. Yol tarifi istediğinizde başlangıç ve varış noktası OpenStreetMap rota sunucusuna gönderilir.</p>
+      </section>
+
+      <section class="sec">
+        <h2>Veritabanı</h2>
+        <dl class="stats-grid" id="dbStats">
+          <div><dt>İl</dt><dd id="stProv">—</dd></div>
+          <div><dt>İlçe</dt><dd id="stDist">—</dd></div>
+          <div><dt>Mahalle</dt><dd id="stNb">—</dd></div>
+          <div><dt>Serin mekân</dt><dd id="stSpot">—</dd></div>
+        </dl>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Bilimsel Kanıtlar -->
+  <dialog id="litModal" class="modal" aria-labelledby="litTitle">
+    <div class="modal-head">
+      <h2 id="litTitle">Avrupa Sıcak Ölümleri ve KOAH / Hava Kirliliği Literatürü</h2>
+      <button id="closeLit" class="btn" type="button">Kapat</button>
+    </div>
+    <div class="modal-body">
+      <p class="callout">
+        Avrupa'da <b>2022 yazında ~61.672</b> ve <b>2023 yazında ~47.690</b> sıcak kaynaklı ölüm tahmin edildi (<i>Nature Medicine</i>). En yüksek risk grubunu <b>65+ yaş, KOAH/solunum ve kalp-damar hastaları</b> oluşturuyor. Erken uyarı ve serin nokta yönlendirmeleri bu riski anlamlı ölçüde azaltıyor.
+      </p>
+      <div id="litList" class="lit-list"></div>
+      <p class="hint">Bu uygulama bilgilendirme ve önleyici planlama amaçlıdır; tıbbi tanı veya tedavi yerine geçmez.</p>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,759 @@
+/* Serin Nokta TR - Hesap motoru (tarayıcı sürümü)
+   app.py, risk.py ve refuge.py ile aynı kuralları uygular; aynı adreslere aynı biçimde yanıt verir.
+   Hava verisi Open-Meteo'dan doğrudan bu tarayıcıya gelir. */
+window.SerinMotor = (() => {
+  "use strict";
+
+  /* ---------- Veri dosyaları: her biri bir kez indirilir ve çözülür ---------- */
+  const kept = new Map();
+  function once(key, make) {
+    if (!kept.has(key)) {
+      const p = make();
+      p.catch(() => kept.delete(key));
+      kept.set(key, p);
+    }
+    return kept.get(key);
+  }
+  const load = (path) =>
+    once(`data/${path}.json`, async () => {
+      const r = await fetch(`data/${path}.json`);
+      if (!r.ok) throw new Error("veri dosyası alınamadı");
+      return r.json();
+    });
+
+  // build_site.py pack() işleminin tersi
+  function unpack(packed) {
+    if (!packed) return null;
+    const coordinates = packed.map((poly) =>
+      poly.map((flat) => {
+        const ring = [];
+        let x = 0;
+        let y = 0;
+        for (let i = 0; i < flat.length; i += 2) ring.push([(x += flat[i]) / 1e5, (y += flat[i + 1]) / 1e5]);
+        return ring;
+      })
+    );
+    return { type: "MultiPolygon", coordinates };
+  }
+
+  // Kutular: [batı, güney, doğu, kuzey]
+  function boundsOf(geometry, lat, lon) {
+    if (!geometry) return [lon, lat, lon, lat];
+    const b = [180, 90, -180, -90];
+    for (const [ring] of geometry.coordinates)
+      for (const [x, y] of ring) {
+        if (x < b[0]) b[0] = x;
+        if (y < b[1]) b[1] = y;
+        if (x > b[2]) b[2] = x;
+        if (y > b[3]) b[3] = y;
+      }
+    return b;
+  }
+  const overlaps = (a, b) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+  const covers = (b, lon, lat) => b[0] <= lon && b[2] >= lon && b[1] <= lat && b[3] >= lat;
+
+  function contains(geometry, lon, lat) {
+    let inside = false;
+    for (const poly of geometry.coordinates)
+      for (const ring of poly) {
+        let [x1, y1] = ring[ring.length - 1];
+        for (const [x2, y2] of ring) {
+          if (y1 > lat !== y2 > lat && lon < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1) inside = !inside;
+          x1 = x2;
+          y1 = y2;
+        }
+      }
+    return inside;
+  }
+
+  const index = () =>
+    once("dizin", async () => {
+      const raw = await load("dizin");
+      const provinces = raw.provinces.map(([plate, name, region, lat, lon, elev_m, coastal, box]) => ({
+        plate, name, region, lat, lon, elev_m, is_coastal: !!coastal, box,
+      }));
+      const names = new Map(provinces.map((p) => [p.plate, p.name]));
+      const districts = new Map(
+        raw.districts.map(([id, plate, name, lat, lon, pop, area_km2, elev_m, ...box]) => [
+          id,
+          { id, plate, name, province: names.get(plate), lat, lon, pop, area_km2, elev_m, box },
+        ])
+      );
+      return { ...raw, provinces, districts };
+    });
+
+  const platesIn = async (box) => (await index()).provinces.filter((p) => overlaps(p.box, box)).map((p) => p.plate);
+
+  // İlin ilçe sınırları: ilçe kimliği -> geometri
+  const borders = (plate) =>
+    once(`sinir:${plate}`, async () => new Map(Object.entries(await load(`ilce/${plate}`)).map(([id, g]) => [Number(id), unpack(g)])));
+
+  // İlin mahalleleri ve serin mekânları
+  const places = (plate) =>
+    once(`yer:${plate}`, async () => {
+      const raw = await load(`mahalle/${plate}`);
+      const city = (await index()).provinces.find((p) => p.plate === plate).name;
+      return {
+        nb: raw.nb.map(([id, district_id, name, lat, lon, coast_km, coast_dir, elev_m, impervious, g]) => {
+          const geometry = unpack(g);
+          return { id, district_id, name, lat, lon, coast_km, coast_dir, elev_m, impervious, geometry, box: boundsOf(geometry, lat, lon) };
+        }),
+        spots: raw.spots.map(([id, name, category, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, osm]) => ({
+          id, name, category, city, district, lat, lon, cool_bonus_c, ac_available, open_hours, note, source: osm ? "OSM" : "seed",
+        })),
+      };
+    });
+
+  async function inBox(kind, box) {
+    const parts = await Promise.all((await platesIn(box)).map(places));
+    const rows = parts.flatMap((p) => p[kind]);
+    if (kind === "spots") rows.push(...ownSpots());
+    return rows.filter((r) => covers(box, r.lon, r.lat));
+  }
+
+  async function districtIdAt(lat, lon) {
+    for (const d of (await index()).districts.values()) {
+      if (covers(d.box, lon, lat) && contains((await borders(d.plate)).get(d.id), lon, lat)) return d.id;
+    }
+    return null;
+  }
+
+  /* ---------- Bu cihazda eklenen mekânlar ---------- */
+  const OWN_KEY = "serinNoktaMekanlar";
+  function ownSpots() {
+    try {
+      return JSON.parse(localStorage.getItem(OWN_KEY)) || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function addSpot(body) {
+    if (!body.name) throw new Error("Nokta adı zorunludur.");
+    const districtId = await districtIdAt(body.lat, body.lon);
+    if (districtId == null) throw new Error("Nokta Türkiye sınırları içinde olmalı.");
+    const d = (await index()).districts.get(districtId);
+    const spot = { ...body, id: -Date.now(), city: d.province, district: d.name, ac_available: body.ac_available ? 1 : 0, source: "user" };
+    localStorage.setItem(OWN_KEY, JSON.stringify([...ownSpots(), spot]));
+    return { ok: true, id: spot.id };
+  }
+
+  /* ---------- Hava ---------- */
+  const WX_URL = "https://api.open-meteo.com/v1/forecast";
+  const AQ_URL = "https://air-quality-api.open-meteo.com/v1/air-quality";
+  const WX_PARAMS = {
+    current: "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m",
+    daily: "temperature_2m_min",
+    forecast_days: 1,
+  };
+  const WX_KEY = "serinNoktaHava";
+  const FRESH_MS = 3 * 3600 * 1000;
+  const FIELDS = ["temp_c", "tmin_c", "rh", "wind_kmh", "wind_dir", "pm25", "pm10", "no2", "o3"];
+  const CHUNK = 100;
+  const MAX_DISTRICTS = 250; // tek görünümde; ücretsiz kota dakikada 600 konumdur
+
+  let weather = null; // { at, provinces: { plaka: hava }, districts: { ilçe kimliği: hava } }
+  try {
+    const saved = JSON.parse(localStorage.getItem(WX_KEY));
+    if (saved && Date.now() - Date.parse(saved.at) < FRESH_MS) weather = saved;
+  } catch (_) {}
+  function keepWeather() {
+    try {
+      localStorage.setItem(WX_KEY, JSON.stringify(weather));
+    } catch (_) {}
+  }
+
+  async function openMeteo(url, rows, params) {
+    const query = new URLSearchParams({
+      latitude: rows.map((r) => r.lat.toFixed(3)).join(","),
+      longitude: rows.map((r) => r.lon.toFixed(3)).join(","),
+      timezone: "Europe/Istanbul",
+      ...params,
+    });
+    let res;
+    try {
+      res = await fetch(`${url}?${query}`, { signal: AbortSignal.timeout(20000) });
+    } catch (_) {
+      throw new Error("canlı hava alınamadı, internet bağlantınızı denetleyin");
+    }
+    if (!res.ok) throw new Error(res.status === 429 ? "hava servisi yoğun, birkaç dakika sonra yeniden deneyin" : `hava servisi yanıt vermedi (${res.status})`);
+    const data = await res.json();
+    return Array.isArray(data) ? data : [data];
+  }
+
+  function reading(wx, air, nightDrop, at) {
+    const c = wx?.current;
+    if (c?.temperature_2m == null) return null;
+    return {
+      temp_c: c.temperature_2m,
+      tmin_c: wx.daily?.temperature_2m_min?.[0] ?? c.temperature_2m - nightDrop,
+      rh: c.relative_humidity_2m ?? 55,
+      wind_kmh: c.wind_speed_10m ?? null,
+      wind_dir: c.wind_direction_10m ?? null,
+      pm25: air?.pm2_5 ?? null,
+      pm10: air?.pm10 ?? null,
+      no2: air?.nitrogen_dioxide ?? null,
+      o3: air?.ozone ?? null,
+      source: "Open-Meteo (canlı)",
+      fetched_at: at,
+    };
+  }
+
+  let fetching = null;
+  function fetchProvinces() {
+    fetching ??= (async () => {
+      const { provinces } = await index();
+      const [wx, aq] = await Promise.all([
+        openMeteo(WX_URL, provinces, WX_PARAMS),
+        openMeteo(AQ_URL, provinces, { current: "pm2_5,pm10,nitrogen_dioxide,ozone" }).catch(() => []),
+      ]);
+      const next = { at: new Date().toISOString(), provinces: {}, districts: {} };
+      provinces.forEach((p, i) => {
+        const r = reading(wx[i], aq[i]?.current, 9, next.at);
+        if (r) next.provinces[p.plate] = r;
+      });
+      if (Object.keys(next.provinces).length < provinces.length) throw new Error("hava servisi eksik yanıt verdi");
+      weather = next;
+      keepWeather();
+    })().finally(() => (fetching = null));
+    return fetching;
+  }
+  const ready = async () => {
+    if (!weather) await fetchProvinces();
+  };
+
+  // Verilen ilçelerin kendi havasını ister; alınamayan ilçe komşu illerden tahmin edilir
+  const asked = new Map(); // ilçe kimliği -> { at, job }
+  async function ensureDistricts(list) {
+    const now = weather;
+    const missing = list.filter((d) => !now.districts[d.id]).slice(0, MAX_DISTRICTS);
+    const unasked = missing.filter((d) => asked.get(d.id)?.at !== now.at);
+    for (let i = 0; i < unasked.length; i += CHUNK) {
+      const part = unasked.slice(i, i + CHUNK);
+      const job = openMeteo(WX_URL, part, WX_PARAMS).then(
+        (wx) => {
+          part.forEach((d, j) => {
+            const r = reading(wx[j], null, 8, now.at);
+            if (r) now.districts[d.id] = r;
+          });
+          if (now === weather) keepWeather();
+        },
+        () => setTimeout(() => part.forEach((d) => asked.delete(d.id)), 60000) // bir dakika sonra yeniden denenebilir
+      );
+      part.forEach((d) => asked.set(d.id, { at: now.at, job }));
+    }
+    await Promise.all(missing.map((d) => asked.get(d.id).job));
+  }
+
+  const rad = (d) => (d * Math.PI) / 180;
+  const LAPSE = 0.0065;
+
+  // En yakın üç ilin uzaklık ağırlıklı, rakıma göre düzeltilmiş değeri
+  function interpolate(d, provinces) {
+    const kx = Math.cos(rad(d.lat));
+    const near = provinces
+      .map((p) => ({ p, d2: ((p.lon - d.lon) * kx) ** 2 + (p.lat - d.lat) ** 2 }))
+      .sort((a, b) => a.d2 - b.d2)
+      .slice(0, 3);
+    const out = { source: "komşu illerden tahmin", fetched_at: weather.at };
+    for (const k of FIELDS) {
+      const pairs = near.map(({ p, d2 }) => [weather.provinces[p.plate][k], 1 / (d2 + 0.01), p.elev_m || 250]).filter(([v]) => v != null);
+      if (!pairs.length) out[k] = null;
+      else if (k === "wind_dir") out[k] = pairs[0][0]; // açıların ortalaması anlamlı değil
+      else {
+        const lapse = k === "temp_c" || k === "tmin_c" ? LAPSE : 0;
+        out[k] = pairs.reduce((s, [v, g, e]) => s + (v + lapse * (e - d.elev_m)) * g, 0) / pairs.reduce((s, [, g]) => s + g, 0);
+      }
+    }
+    return out;
+  }
+
+  // İl ortancası 35 °C'ye taşınır, iller arası fark yarıya iner (app.py HEATWAVE_MEDIAN_C)
+  function withHeatwave(w, on) {
+    if (!on) return w;
+    const temps = Object.values(weather.provinces).map((p) => p.temp_c).sort((a, b) => a - b);
+    const temp = Math.max(w.temp_c + 4, 35 + (w.temp_c - temps[temps.length >> 1]) * 0.5);
+    return {
+      ...w,
+      temp_c: temp,
+      tmin_c: Math.max(w.tmin_c + 4, temp - 10),
+      rh: Math.max(20, Math.min(55, 25 + (w.rh - 40) * 0.5)),
+      source: w.source + " + sıcak dalgası simülasyonu",
+    };
+  }
+
+  function districtWeather(d, provinces, heatwave) {
+    const guess = interpolate(d, provinces);
+    const own = weather.districts[d.id];
+    // İlçe için yalnızca hava istenir; kirlilik değerleri yakın illerden gelir
+    const { pm25, pm10, no2, o3 } = guess;
+    return withHeatwave(own ? { ...own, pm25, pm10, no2, o3 } : guess, heatwave);
+  }
+  function weatherLookup(provinces, heatwave) {
+    const seen = new Map();
+    return (d) => {
+      if (!seen.has(d.id)) seen.set(d.id, districtWeather(d, provinces, heatwave));
+      return seen.get(d.id);
+    };
+  }
+
+  /* ---------- risk.py ---------- */
+  function round(v, digits = 0) {
+    const k = 10 ** digits;
+    return Math.round(v * k) / k;
+  }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const nrm = (v, lo, hi) => clamp01((v - lo) / (hi - lo));
+
+  function haversine(lat1, lon1, lat2, lon2) {
+    const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
+    return 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  // NOAA Rothfusz ısı indeksi (°C)
+  function heatIndex(tc, rh) {
+    const f = (tc * 9) / 5 + 32;
+    let hi = 0.5 * (f + 61 + (f - 68) * 1.2 + rh * 0.094);
+    if ((hi + f) / 2 >= 80) {
+      hi =
+        -42.379 + 2.04901523 * f + 10.14333127 * rh - 0.22475541 * f * rh - 0.00683783 * f * f - 0.05481717 * rh * rh +
+        0.00122874 * f * f * rh + 0.00085282 * f * rh * rh - 0.00000199 * f * f * rh * rh;
+      if (rh < 13 && f >= 80 && f <= 112) hi -= ((13 - rh) / 4) * Math.sqrt((17 - Math.abs(f - 95)) / 17);
+      else if (rh > 85 && f >= 80 && f <= 87) hi += ((rh - 85) / 10) * ((87 - f) / 5);
+    }
+    return ((hi - 32) * 5) / 9;
+  }
+
+  // Mikroiklim düzeltmesi öğleden sonra 15.00 için yapılır (risk.py varsayılanı)
+  const NIGHT = (Math.cos((2 * Math.PI * (15 - 3)) / 24) + 1) / 2;
+
+  function neighborhoodClimate(n, w, d) {
+    const dz = n.elev_m != null ? n.elev_m - d.elev_m : 0;
+    const imp = n.impervious || 0.45;
+    let onshore = 1;
+    if (w.wind_dir != null) {
+      if (n.coast_dir != null) {
+        const turn = (((w.wind_dir - n.coast_dir + 180) % 360) + 360) % 360;
+        onshore = Math.abs(turn - 180) <= 70 ? 1 : 0.45;
+      } else onshore = w.wind_dir >= 200 && w.wind_dir <= 340 ? 1 : 0.45;
+    }
+    const sea = Math.exp(-(n.coast_km ?? 12) / 1.8);
+    const t = w.temp_c - LAPSE * dz + imp * (1 + 1.8 * NIGHT) - 2.2 * sea * onshore;
+    const rh = Math.max(8, Math.min(98, w.rh - 5 * imp + 8 * sea));
+    return [round(t, 2), round(rh, 1), round(heatIndex(t, rh), 2)];
+  }
+
+  function computeRisk(hi, w, age, factors, cfg) {
+    let hazard = clamp01(0.68 * nrm(hi, 26, 45) + 0.32 * nrm(w.tmin_c, 19, 29));
+    if (hi < 26) hazard *= 0.35;
+    const base = 100 * hazard * (0.55 + 0.45 * 0.5);
+    let mult = 1 + (cfg.ages[age] || 0);
+    for (const f of factors) mult += cfg.factors[f]?.mult || 0;
+    let air = 0;
+    if (w.pm25 != null) air += 0.25 * nrm(w.pm25, 10, 45);
+    if (w.o3 != null) air += 0.12 * nrm(w.o3, 60, 140);
+    if (w.no2 != null) air += 0.08 * nrm(w.no2, 15, 60);
+    air = round(Math.min(0.45, air), 3);
+    mult += air * (factors.includes("copd") || factors.includes("heart") ? 1.4 : 0.5);
+    const score = round(Math.min(100, base * mult), 1);
+    const level = score >= 70 || hi >= 41 ? 3 : score >= 45 || hi >= 35 ? 2 : score >= 22 || hi >= 29 ? 1 : 0;
+    return { score, base_score: round(base, 1), multiplier: round(mult, 2), aq_penalty: air, level, level_info: cfg.levels[level] };
+  }
+
+  function recommendations(risk, factors, hi, pm25, near) {
+    const has = (f) => factors.includes(f);
+    const out = [];
+    if (risk.level === 0 && hi < 27) out.push("Sıcaklık sağlık açısından olağan düzeyde. Gün boyu düzenli su içmeyi sürdürün.");
+    else
+      out.push(
+        "11:00–17:00 arasında doğrudan güneşten ve yoğun efordan kaçının.",
+        "Susamayı beklemeden düzenli su için; çok şekerli ve alkollü içeceklerden kaçının.",
+        "Açık renkli, bol pamuklu giysiler giyin; gündüz perde ve panjurları kapalı tutun."
+      );
+    if (has("copd")) {
+      out.push("KOAH/solunum uyarısı: Sıcak + yüksek nem/ozon solunum yollarını zorlar. Kurtarıcı inhalerinizi yanınızda bulundurun; belirtiler artarsa hekiminize başvurun.");
+      if (pm25 != null && pm25 >= 15)
+        out.push(`PM2,5 düzeyi yüksek (${pm25.toFixed(1)} µg/m³). Dışarı çıkacaksanız pencereleri kapalı tutup serin ve filtrelenmiş iç mekanları tercih edin.`);
+    }
+    if (has("heart") || has("meds"))
+      out.push("İlaçlarınızı kendi başınıza bırakmayın; tansiyon ve idrar söktürücü ilaçların sıcak havadaki etkisi için hekiminize veya eczacınıza danışın.");
+    if (has("alone") || has("mob")) out.push("Gün içinde en az iki kez bir yakınınızla telefonla durum kontrolü yapın.");
+    if ((has("nocool") || has("top") || risk.level >= 2) && near)
+      out.push(`En yakın serin nokta: ${near.name} (~${near.distance_km.toFixed(1)} km, tahmini ${near.temp_diff >= 0 ? "+" : ""}${near.temp_diff.toFixed(1)} °C daha serin).`);
+    if (has("out")) out.push("Açık hava işlerini sabah erken saatlere alın; saatte en az 15 dk gölgede mola verin.");
+    return out;
+  }
+
+  /* ---------- refuge.py ---------- */
+  const DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+  // Kapalı mekânların olağan saatleri: [ilk saat, son saat, hafta sonu açık mı]
+  const USUAL_HOURS = { kutuphane: [9, 17, false], kamu: [9, 17, false], avm: [10, 22, true] };
+  const NOT_A_REFUGE = /hal[ıi] ?saha|futbol|basketbol|mezar|otopark|kaykay|skate/i;
+
+  // Türkiye saati (UTC+3); cihazın saat diliminden bağımsızdır
+  function turkeyNow() {
+    const t = new Date(Date.now() + 3 * 3600 * 1000);
+    return { weekday: (t.getUTCDay() + 6) % 7, minute: t.getUTCHours() * 60 + t.getUTCMinutes() };
+  }
+
+  function parseDays(text) {
+    const out = new Set();
+    for (const part of text.split(/[,\s]+/).filter(Boolean)) {
+      if (part === "PH") continue;
+      const ends = part.split("-");
+      if (ends.length > 2 || ends.some((e) => !DAYS.includes(e))) return null;
+      const first = DAYS.indexOf(ends[0]);
+      const span = (DAYS.indexOf(ends.at(-1)) - first + 7) % 7;
+      for (let i = 0; i <= span; i++) out.add((first + i) % 7);
+    }
+    return out;
+  }
+
+  // OSM çalışma saatinin yaygın biçimlerini yorumlar; emin olunamazsa null
+  function isOpen(hours, now) {
+    let text = (hours || "").trim();
+    if (!text) return null;
+    if (text === "24/7" || text === "24 saat") return true;
+    text = text.replace(/\s*-\s*/g, "-").replace(/(\d\d:\d\d|off),\s*(?=[A-Z])/g, "$1;");
+    let result = false;
+    for (const rule of text.split(";").map((r) => r.trim()).filter(Boolean)) {
+      const m = rule.match(/^([A-Za-z,\-\s]*?)\s*((?:\d\d:\d\d-\d\d:\d\d,?\s*)+|off|closed)$/);
+      if (!m) return null;
+      if (m[1] && /^[PH,\s]+$/.test(m[1])) continue;
+      const days = m[1] ? parseDays(m[1]) : new Set(DAYS.keys());
+      if (!days) return null;
+      const spans = [...m[2].matchAll(/(\d\d):(\d\d)-(\d\d):(\d\d)/g)].map((s) => [s[1] * 60 + +s[2], s[3] * 60 + +s[4]]);
+      if (spans.some(([a, b]) => a === b)) return null;
+      const on = days.has(now.weekday);
+      const eve = days.has((now.weekday + 6) % 7);
+      const open = spans.some(([a, b]) => (b > a ? on && now.minute >= a && now.minute < b : (on && now.minute >= a) || (eve && now.minute < b)));
+      if (on || open) result = open; // sonraki kural, kapsadığı günler için öncekinin yerine geçer
+    }
+    return result;
+  }
+
+  function usuallyOpen(category, now) {
+    const usual = USUAL_HOURS[category];
+    if (!usual) return true;
+    const hour = Math.floor(now.minute / 60);
+    return usual[0] <= hour && hour < usual[1] && (usual[2] || now.weekday < 5);
+  }
+
+  function pickRefuge(spots, lat, lon, age, factors, now) {
+    let best = null;
+    for (const s of spots) {
+      if (NOT_A_REFUGE.test(s.name)) continue;
+      const state = isOpen(s.open_hours, now);
+      const usable = state ?? usuallyOpen(s.category, now);
+      // Aşırı sıcakta kapalı ve serin bir bina, en çok 600 m ek yola değer
+      const cost = s.distance_km + (s.category in USUAL_HOURS ? 0 : 0.6) + (usable ? 0 : 1000);
+      if (!best || cost < best.cost) best = { cost, s, state, usable };
+    }
+    if (!best) return null;
+    const { s, state, usable } = best;
+    const frail = ["0-4", "65-74", "75+"].includes(age) || ["copd", "heart", "mob", "preg"].some((f) => factors.includes(f));
+    const car = s.distance_km > (factors.includes("mob") ? 0.4 : 1.2);
+    const bearing = (Math.atan2((s.lon - lon) * Math.cos(rad(lat)), s.lat - lat) * 180) / Math.PI;
+    return {
+      ...s,
+      open_now: state,
+      usable,
+      bearing: Math.round((bearing + 360) % 360),
+      travel: car ? "car" : "walk",
+      minutes: Math.max(1, Math.round(((s.distance_km * 1.3) / (car ? 30 : frail ? 3.2 : 4.6)) * 60)),
+    };
+  }
+
+  /* ---------- Yerel sıcaklık alanı (app.py LocalClimate) ---------- */
+  const widthKm = (lat) => 111.32 * Math.cos(rad(lat)); // 1 boylam derecesi
+  const boxAround = (lat, lon, km) => [lon - km / widthKm(lat), lat - km / 111, lon + km / widthKm(lat), lat + km / 111];
+
+  async function localClimate(lat, lon, reachKm, heatwave) {
+    const { provinces, districts } = await index();
+    const kx = widthKm(lat);
+    let near = await inBox("nb", boxAround(lat, lon, reachKm + 4));
+    if (near.length < 4) near = await inBox("nb", boxAround(lat, lon, reachKm + 25));
+    const dist2 = (n) => ((n.lon - lon) * kx) ** 2 + ((n.lat - lat) * 110.95) ** 2;
+    near.sort((a, b) => dist2(a) - dist2(b));
+    const spots = (await inBox("spots", boxAround(lat, lon, reachKm + 2)))
+      .filter((s) => ["park", "orman", "sahil"].includes(s.category)) // klimalı binalar sokağı soğutmaz
+      .map((s) => [s.lon, s.lat, Math.min(4.2, s.cool_bonus_c || 2), s.category === "park" ? 0.35 : 0.55, s.name]);
+
+    const local = await Promise.all((await platesIn([lon, lat, lon, lat])).map(places));
+    const inside = local.flatMap((p) => p.nb).find((n) => n.geometry && covers(n.box, lon, lat) && contains(n.geometry, lon, lat));
+    const here = near.find((n) => n === inside) || near[0] || null;
+    let districtId = (await districtIdAt(lat, lon)) ?? here?.district_id;
+    if (districtId == null) {
+      const gap = (d) => (d.lat - lat) ** 2 + (d.lon - lon) ** 2;
+      districtId = [...districts.values()].reduce((a, b) => (gap(b) < gap(a) ? b : a)).id;
+    }
+    const district = districts.get(districtId);
+    await ensureDistricts([district]);
+    const w = districtWeather(district, provinces, heatwave);
+    const samples = near.slice(0, 300).map((n) => [n.lon, n.lat, ...neighborhoodClimate(n, w, district).slice(0, 2), n.name]);
+
+    // (sıcaklık, nem, ısı indeksi, yer adı)
+    function at(y0, x0) {
+      let total = 0;
+      let t = 0;
+      let rh = 0;
+      let best = Infinity;
+      let label = "";
+      for (const [x, y, st, srh, name] of samples) {
+        const d2 = ((x - x0) * kx) ** 2 + ((y - y0) * 110.95) ** 2;
+        const g = 1 / (d2 + 0.15) ** 1.5;
+        total += g;
+        t += g * st;
+        rh += g * srh;
+        if (d2 < best) {
+          best = d2;
+          label = name;
+        }
+      }
+      t = total ? t / total : w.temp_c;
+      rh = total ? rh / total : w.rh;
+      let cool = 0;
+      for (const [x, y, bonus, reach, name] of spots) {
+        const c = bonus * Math.exp(-(((x - x0) * kx) ** 2 + ((y - y0) * 110.95) ** 2) / (reach * reach));
+        if (c > cool) {
+          cool = c;
+          if (c > 0.6) label = name;
+        }
+      }
+      return [t - cool, rh, heatIndex(t - cool, rh), label];
+    }
+    return { at, here, district, w };
+  }
+
+  async function grid({ lat, lon, cell_m, radius_m, heatwave }) {
+    const cell = Math.max(60, Math.min(1000, cell_m));
+    const half = Math.min(12, Math.max(4, Math.round(Math.max(500, Math.min(8000, radius_m)) / cell)));
+    const dlat = cell / 110950;
+    const dlon = cell / (111320 * Math.cos(rad(lat)));
+    const climate = await localClimate(lat, lon, (half * cell) / 1000, heatwave);
+    const out = { t: [], rh: [], hi: [], label: [] };
+    for (let iy = half; iy >= -half; iy--)
+      for (let ix = -half; ix <= half; ix++) {
+        const [t, rh, hi, label] = climate.at(lat + iy * dlat, lon + ix * dlon);
+        out.t.push(round(t, 2));
+        out.rh.push(round(rh));
+        out.hi.push(round(hi, 1));
+        out.label.push(label);
+      }
+    return {
+      meta: {
+        lat, lon, dlat, dlon, size: 2 * half + 1, cell_m: cell, center_t: out.t[out.t.length >> 1],
+        min_t: Math.min(...out.t), max_t: Math.max(...out.t), source: climate.w.source,
+      },
+      ...out,
+    };
+  }
+
+  /* ---------- İl / ilçe / mahalle katmanları ---------- */
+  function riskProps(t, rh, hi, w, cfg) {
+    const r = computeRisk(hi, w, "18-64", ["copd"], cfg);
+    return {
+      temp_c: round(t, 1), rh: round(rh), hi_c: round(hi, 1),
+      risk_score: r.score, risk_level: r.level, risk_name: r.level_info.name, risk_color: r.level_info.color,
+    };
+  }
+  const areaProps = (w, cfg) => riskProps(w.temp_c, w.rh, heatIndex(w.temp_c, w.rh), w, cfg);
+
+  async function provinceList({ heatwave }) {
+    const cfg = await index();
+    return cfg.provinces.map(({ box, ...p }) => {
+      const w = withHeatwave(weather.provinces[p.plate], heatwave);
+      return { ...p, pm25: w.pm25 != null ? round(w.pm25, 1) : null, source: w.source, fetched_at: w.fetched_at, ...areaProps(w, cfg) };
+    });
+  }
+
+  async function provincesGeo(q) {
+    const [list, geo] = await Promise.all([provinceList(q), load("iller")]);
+    const byPlate = new Map(list.map((p) => [p.plate, p]));
+    const features = geo.features.map((f) => ({ type: "Feature", properties: byPlate.get(f.properties.plate), geometry: f.geometry }));
+    return { type: "FeatureCollection", features };
+  }
+
+  // Kota sınırına takılırsa görünümün ortasındaki ilçeler öncelikli olsun
+  function centerFirst([w, s, e, n]) {
+    const gap = (d) => (d.lon - (w + e) / 2) ** 2 + (d.lat - (s + n) / 2) ** 2;
+    return (a, b) => gap(a) - gap(b);
+  }
+
+  async function districtsGeo({ bbox, heatwave }) {
+    const cfg = await index();
+    const list = [...cfg.districts.values()].filter((d) => overlaps(d.box, bbox)).sort(centerFirst(bbox));
+    const plates = [...new Set(list.map((d) => d.plate))];
+    const [shapes] = await Promise.all([Promise.all(plates.map(borders)), ensureDistricts(list)]);
+    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const features = list.map((d) => {
+      const { box, elev_m, ...rest } = d;
+      return { type: "Feature", properties: { ...rest, ...areaProps(weatherOf(d), cfg) }, geometry: shapes[plates.indexOf(d.plate)].get(d.id) };
+    });
+    return { type: "FeatureCollection", features };
+  }
+
+  async function neighborhoods({ bbox, limit, heatwave }) {
+    const cfg = await index();
+    const parts = await Promise.all((await platesIn(bbox)).map(places));
+    const rows = parts.flatMap((p) => p.nb).filter((n) => overlaps(n.box, bbox)).slice(0, limit);
+    await ensureDistricts([...new Set(rows.map((n) => n.district_id))].map((id) => cfg.districts.get(id)).sort(centerFirst(bbox)));
+    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const features = [];
+    const points = [];
+    for (const n of rows) {
+      const d = cfg.districts.get(n.district_id);
+      const w = weatherOf(d);
+      const props = {
+        id: n.id, name: n.name, district: d.name, province: d.province, lat: n.lat, lon: n.lon,
+        coast_km: n.coast_km != null && n.coast_km < 99 ? round(n.coast_km, 1) : null,
+        elev_m: n.elev_m != null ? round(n.elev_m) : null,
+        ...riskProps(...neighborhoodClimate(n, w, d), w, cfg),
+      };
+      if (n.geometry) features.push({ type: "Feature", properties: props, geometry: n.geometry });
+      else points.push(props);
+    }
+    return { type: "FeatureCollection", features, points, count: rows.length };
+  }
+
+  async function spotsIn({ bbox, limit }) {
+    const rows = await inBox("spots", bbox);
+    rows.sort((a, b) => (a.source === "OSM") - (b.source === "OSM") || b.cool_bonus_c - a.cool_bonus_c);
+    return { items: rows.slice(0, limit) };
+  }
+
+  /* ---------- Seçilen nokta ---------- */
+  // Yarıçap içindeki serin mekânlar; hiç yoksa 150 km'ye kadar en yakın üçü
+  async function findSpots(lat, lon, curT, radius) {
+    for (const reach of [radius, 50, 150]) {
+      const found = [];
+      for (const s of await inBox("spots", boxAround(lat, lon, reach))) {
+        const km = haversine(lat, lon, s.lat, s.lon);
+        if (km > reach) continue;
+        const bonus = s.cool_bonus_c || 2;
+        found.push({
+          ...s, distance_km: round(km, 2), cool_bonus_c: round(bonus, 1), temp_diff: round(-bonus, 1),
+          est_temp_c: round(curT - bonus, 1), ac_available: !!s.ac_available,
+        });
+      }
+      if (found.length && reach > radius) return found.sort((a, b) => a.distance_km - b.distance_km).slice(0, 3);
+      // Yakınlık ile serinlik dengesi: 1 km ek yol, 1,2 °C serinliğe değer
+      const cost = (s) => s.distance_km * 1.2 - s.cool_bonus_c;
+      if (found.length) return found.sort((a, b) => cost(a) - cost(b));
+    }
+    return [];
+  }
+
+  async function coolerNeighborhoods(climate, { lat, lon, heatwave }, curT, curHi, radius) {
+    const cfg = await index();
+    const ref = climate.here || {};
+    const rows = (await inBox("nb", boxAround(lat, lon, radius)))
+      .map((n) => ({ n, km: haversine(lat, lon, n.lat, n.lon) }))
+      .filter(({ n, km }) => n.id !== ref.id && km >= 0.25 && km <= radius);
+    await ensureDistricts([...new Set(rows.map(({ n }) => n.district_id))].map((id) => cfg.districts.get(id)));
+    const weatherOf = weatherLookup(cfg.provinces, heatwave);
+    const found = [];
+    for (const { n, km } of rows) {
+      const d = cfg.districts.get(n.district_id);
+      const [t, , hi] = neighborhoodClimate(n, weatherOf(d), d);
+      if (t - curT > -0.3) continue;
+      const coast = n.coast_km || 99;
+      const reason = [];
+      if ((n.elev_m || 0) - (ref.elev_m || 0) >= 60) reason.push("yüksek rakım");
+      if (coast < 2 && coast < (ref.coast_km || 99) - 0.8) reason.push("kıyı esintisi");
+      if ((n.impervious || 0.5) < (ref.impervious || 0.5) - 0.1) reason.push("daha az betonlaşma");
+      found.push({
+        id: n.id, name: n.name, district: d.name, lat: n.lat, lon: n.lon, distance_km: round(km, 2),
+        elev_m: n.elev_m != null ? round(n.elev_m) : null, coast_km: round(n.coast_km || 0, 1), temp_c: t, hi_c: hi,
+        temp_diff: round(t - curT, 2), hi_diff: round(hi - curHi, 2), reason: reason.join(", ") || "daha düşük yerel sıcaklık",
+      });
+    }
+    const cost = (x) => x.temp_diff + x.distance_km * 0.15;
+    return found.sort((a, b) => cost(a) - cost(b));
+  }
+
+  async function cooler(q) {
+    const { lat, lon, age, factors, limit } = q;
+    const radius = Math.max(1, Math.min(60, q.radius_km));
+    const cfg = await index();
+    const climate = await localClimate(lat, lon, 1, q.heatwave);
+    const { w, here, district } = climate;
+    const [curT, curRh, curHi] = climate.at(lat, lon);
+    const risk = computeRisk(curHi, w, age, factors, cfg);
+    const [allSpots, nbs] = await Promise.all([findSpots(lat, lon, curT, radius), coolerNeighborhoods(climate, q, curT, curHi, radius)]);
+    const refuge = risk.level >= 2 ? pickRefuge(allSpots, lat, lon, age, factors, turkeyNow()) : null;
+    const spots = allSpots.slice(0, limit);
+    if (refuge && spots.every((s) => s.id !== refuge.id)) spots[spots.length - 1] = allSpots.find((s) => s.id === refuge.id);
+    return {
+      query: q,
+      location: {
+        name: (here || district).name,
+        district: district.name,
+        province: district.province,
+        elev_m: here?.elev_m != null ? round(here.elev_m) : null,
+        coast_km: here ? round(here.coast_km, 1) : null,
+        temp_c: round(curT, 1), rh: round(curRh), hi_c: round(curHi, 1),
+        pm25: w.pm25 != null ? round(w.pm25, 1) : null,
+        o3: w.o3, no2: w.no2, wind_kmh: w.wind_kmh, source: w.source, fetched_at: w.fetched_at,
+      },
+      risk,
+      recommendations: recommendations(risk, factors, curHi, w.pm25, refuge || spots[0] || nbs[0]),
+      refuge,
+      cooling_spots: spots,
+      cooler_neighborhoods: nbs.slice(0, limit),
+    };
+  }
+
+  /* ---------- Adresler ---------- */
+  async function stats() {
+    const { counts } = await index();
+    return { ...counts, cooling_spots: counts.cooling_spots + ownSpots().length, last_weather_update: weather?.at || "" };
+  }
+  const withWeather = (handler) => async (q) => {
+    await ready();
+    return handler(q);
+  };
+  const GET = {
+    "/api/meta": async () => {
+      const { factors, levels } = await index();
+      return { factors, levels, stats: await stats() };
+    },
+    "/api/stats": withWeather(stats),
+    "/api/places": () => load("yerler"),
+    "/api/outline": () => load("sinir"),
+    "/api/literature": () => load("yayinlar"),
+    "/api/weather-status": async () => ({ running: false, done: 0, total: 0, error: "" }),
+    "/api/cooling-spots": spotsIn,
+    "/api/provinces": withWeather(async (q) => ({ provinces: await provinceList(q), heatwave: q.heatwave })),
+    "/api/provinces-geo": withWeather(provincesGeo),
+    "/api/districts": withWeather(districtsGeo),
+    "/api/neighborhoods": withWeather(neighborhoods),
+    "/api/grid": withWeather(grid),
+    "/api/cooler": withWeather(cooler),
+  };
+
+  async function request(url, options) {
+    const { pathname, searchParams: p } = new URL(url, location.origin);
+    if (options?.method === "POST") {
+      if (pathname === "/api/cooling-spots") return addSpot(JSON.parse(options.body));
+      await fetchProvinces();
+      return { ok: true, message: "Hava verisi güncellendi." };
+    }
+    const number = (key, fallback) => Number(p.get(key) ?? fallback);
+    return GET[pathname]({
+      lat: number("lat"),
+      lon: number("lon"),
+      cell_m: number("cell_m", 250),
+      radius_m: number("radius_m", 1500),
+      radius_km: number("radius_km", 15),
+      limit: number("limit", 10),
+      age: p.get("age") || "65-74",
+      factors: (p.get("factors") || "").split(",").filter(Boolean),
+      heatwave: p.get("heatwave") === "1",
+      bbox: p.get("bbox")?.split(",").map(Number),
+    });
+  }
+
+  // isOpen ve useWeather, sonuçları Python sürümüyle karşılaştırmak içindir
+  return { request, isOpen, useWeather: (w) => (weather = w) };
+})();
